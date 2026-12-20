@@ -6,18 +6,31 @@ static APP: OnceLock<AppHandle> = OnceLock::new();
 
 extern "C" {
     fn ol_mini_frame(handle: *mut std::ffi::c_void, mini: i32);
+    fn ol_anchor_mini(handle: *mut std::ffi::c_void);
     fn ol_menu_install(icon: *const u8, size: usize, action: extern "C" fn(i32) -> i32);
     fn ol_menu_update(state: i32, status: *const std::ffi::c_char, title: *const std::ffi::c_char);
 }
 
-pub fn mini_frame(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
+fn with_window(
+    window: &WebviewWindow,
+    action: impl FnOnce(*mut std::ffi::c_void) + Send + 'static,
+) -> tauri::Result<()> {
     let view = window.clone();
     window.run_on_main_thread(move || {
         if let Ok(handle) = view.ns_window() {
-            // AppKit runs synchronously while the window is alive.
-            unsafe { ol_mini_frame(handle, i32::from(mini)) }
+            action(handle)
         }
     })
+}
+
+pub fn mini_frame(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
+    with_window(window, move |handle| unsafe {
+        ol_mini_frame(handle, i32::from(mini))
+    })
+}
+
+pub fn anchor_mini(window: &WebviewWindow) -> tauri::Result<()> {
+    with_window(window, |handle| unsafe { ol_anchor_mini(handle) })
 }
 
 pub fn install(app: &AppHandle) {

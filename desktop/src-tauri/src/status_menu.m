@@ -4,6 +4,7 @@ typedef int (*OLAction)(int);
 
 @interface OLStatusMenu : NSObject <NSMenuDelegate>
 @property(nonatomic, strong) NSStatusItem *item;
+@property(nonatomic, weak) NSWindow *mini;
 @property(nonatomic, strong) NSMenuItem *launch;
 @property(nonatomic) OLAction action;
 @property(nonatomic) int mode;
@@ -11,9 +12,37 @@ typedef int (*OLAction)(int);
 
 static OLStatusMenu *controller;
 
+void ol_anchor_mini(void *handle) {
+    NSWindow *window = (__bridge NSWindow *)handle;
+    NSStatusBarButton *button = controller.item.button;
+    NSWindow *bar = button.window;
+    NSScreen *screen = bar.screen ?: NSScreen.mainScreen;
+    if (!screen) return;
+
+    // Both frames are in AppKit screen points, including on mixed-scale displays.
+    NSRect area = screen.visibleFrame;
+    NSRect frame = window.frame;
+    CGFloat center = NSMaxX(area) - NSWidth(frame) / 2 - 8;
+    CGFloat top = NSMaxY(area);
+    if (bar && NSIntersectsRect(bar.frame, screen.frame)) {
+        // The timer extends to the right of the glyph during recording.
+        NSRect image = [button.cell imageRectForBounds:button.bounds];
+        if (NSIsEmptyRect(image)) image = button.bounds;
+        NSRect icon = [bar convertRectToScreen:[button convertRect:image toView:nil]];
+        center = NSMidX(icon);
+        top = MIN(top, NSMinY(bar.frame));
+    }
+    CGFloat left = MIN(round(center - NSWidth(frame) / 2), NSMaxX(area) - NSWidth(frame) - 8);
+    NSPoint origin = NSMakePoint(MAX(NSMinX(area) + 8, left), top - 4);
+    if (NSMinX(frame) != origin.x || NSMaxY(frame) != origin.y) {
+        [window setFrameTopLeftPoint:origin];
+    }
+}
+
 // Keep the titled window's native corners and shadow in Mini.
 void ol_mini_frame(void *handle, int mini) {
     NSWindow *window = (__bridge NSWindow *)handle;
+    controller.mini = mini ? window : nil;
     window.titleVisibility = mini ? NSWindowTitleHidden : NSWindowTitleVisible;
     window.titlebarAppearsTransparent = mini;
     if (mini) window.styleMask |= NSWindowStyleMaskFullSizeContentView;
@@ -31,6 +60,12 @@ static NSImage *symbol(NSString *name) {
 }
 
 @implementation OLStatusMenu
+- (void)barChanged:(NSNotification *)notification {
+    if (self.mini && notification.object == self.item.button.window) {
+        ol_anchor_mini((__bridge void *)self.mini);
+    }
+}
+
 - (void)selectItem:(NSMenuItem *)sender {
     self.action((int)sender.tag);
 }
@@ -71,6 +106,10 @@ static NSImage *symbol(NSString *name) {
     self.item.button.image = image;
     self.item.button.imagePosition = NSImageLeading;
     self.item.button.toolTip = @"OpenLife";
+    for (NSNotificationName name in @[NSWindowDidMoveNotification, NSWindowDidResizeNotification]) {
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(barChanged:)
+                                                  name:name object:self.item.button.window];
+    }
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"OpenLife"];
     menu.autoenablesItems = NO;
     menu.delegate = self;

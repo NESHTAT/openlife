@@ -180,7 +180,9 @@ fn display(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
     let layout = window.state::<Layout>();
     let mut previous = layout.main.lock().unwrap();
     if mini && previous.is_none() {
+        #[cfg(not(target_os = "macos"))]
         let cursor = window.cursor_position()?;
+        #[cfg(not(target_os = "macos"))]
         let monitor = window
             .monitor_from_point(cursor.x, cursor.y)?
             .or(window.current_monitor()?);
@@ -202,6 +204,7 @@ fn display(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
         window.set_always_on_top(true)?;
         let size = LogicalSize::new(360., 520.);
         window.set_size(size)?;
+        #[cfg(not(target_os = "macos"))]
         if let Some(screen) = monitor {
             let area = screen.work_area();
             let scale = screen.scale_factor();
@@ -238,6 +241,10 @@ fn display(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
         }
     }
     window.unminimize()?;
+    #[cfg(target_os = "macos")]
+    if mini {
+        status_menu::anchor_mini(window)?;
+    }
     window.show()?;
     window.set_focus()
 }
@@ -256,7 +263,14 @@ async fn desktop_mode(
             let layout = window.state::<Layout>();
             let previous = layout.main.lock().unwrap();
             if previous.is_some() {
-                window.set_size(LogicalSize::new(360, height.unwrap_or(520).clamp(240, 520)))
+                window
+                    .set_size(LogicalSize::new(360, height.unwrap_or(520).clamp(240, 520)))
+                    .and_then(|()| {
+                        #[cfg(target_os = "macos")]
+                        return status_menu::anchor_mini(&window);
+                        #[cfg(not(target_os = "macos"))]
+                        Ok(())
+                    })
             } else {
                 Ok(())
             }
