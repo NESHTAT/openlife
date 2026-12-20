@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -58,6 +59,25 @@ def model_files(archive, dest):
         raise ValueError("Missing Whisper weights")
 
 
+@contextmanager
+def windows_stage():
+    programs = Path(os.environ["LOCALAPPDATA"]) / "Programs"
+    programs.mkdir(exist_ok=True)
+    directory = tempfile.TemporaryDirectory(dir=programs)
+    try:
+        yield Path(directory.name) / "OpenLife"
+    finally:
+        # Windows can briefly retain an executable handle after PostgreSQL exits.
+        for delay in (0.25, 0.5, 1, 2, 4, 0):
+            try:
+                directory.cleanup()
+                break
+            except PermissionError as exc:
+                if not delay or exc.winerror not in (5, 32):
+                    raise
+                time.sleep(delay)
+
+
 def windows_read_access(stage):
     # PostgreSQL drops administrator privileges when starting on hosted Windows runners.
     run(
@@ -77,20 +97,20 @@ def previous_server(work):
     assets = {
         "darwin": (
             "OpenLife-macOS-arm64.dmg",
-            "59cc0f16726678fff14d8987d28ef2c3f5e9b810c83d4a1c978b9c91c8bbedf9",
+            "a4ccdfc7c4c3e5e85dc07386095f9700b877ecafb2fe6e4491dd75b853fbd2bf",
         ),
         "win32": (
             "OpenLife-Windows-x64.exe",
-            "7d6169b2b9ad0e516f081feb6a8fe9b7c1eaceb1f70110b2f85124a4ffbee125",
+            "0d1dbbd6bc980c6054819bd95be70b3737057e9db6f1fa764dc11f65b0608a07",
         ),
         "linux": (
             "OpenLife-Linux-x64.AppImage",
-            "5adde9a283ea6bc312c9832b153e9f505bfe8a784bdf4f05ed71c3b16c09abf5",
+            "538bda953d574b4ed0bbc325e9436344ceb8014ad550fde7dca8f5ec42b216cb",
         ),
     }
     name, checksum = assets[sys.platform]
     installer = work.resolve() / name
-    fetch(installer, f"https://github.com/NESHTAT/openlife/releases/download/v0.6.0/{name}", checksum)
+    fetch(installer, f"https://github.com/NESHTAT/openlife/releases/download/v0.7.0/{name}", checksum)
     if sys.platform == "darwin":
         mount = work.resolve() / "previous"
         run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, installer)
@@ -99,9 +119,7 @@ def previous_server(work):
         finally:
             run("hdiutil", "detach", mount)
     elif os.name == "nt":
-        programs = Path(os.environ["LOCALAPPDATA"]) / "Programs"
-        with tempfile.TemporaryDirectory(dir=programs) as dest:
-            stage = Path(dest) / "OpenLife"
+        with windows_stage() as stage:
             run(installer, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/DIR={stage}", timeout=180)
             windows_read_access(stage)
             yield stage / "server/OpenLife.exe"
@@ -114,7 +132,7 @@ def previous_server(work):
 def package(work, folder, out, speech):
     def smoke(binary):
         run(sys.executable, "scripts/smoke_native.py", "--binary", binary, *speech, timeout=240)
-        if os.getenv("OPENLIFE_CHECK_UPGRADE_060") == "1":
+        if os.getenv("OPENLIFE_CHECK_UPGRADE") == "1":
             if os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
                 raise RuntimeError("Installer upgrade test requires a disposable GitHub-hosted runner")
             with previous_server(work) as old:
@@ -192,10 +210,7 @@ def package(work, folder, out, speech):
         result = out / "OpenLife-preview-Windows-x86_64.exe"
         # PostgreSQL drops administrator privileges. Exercise the program files under
         # the user's Programs directory rather than the build agent's private temp tree.
-        programs = Path(os.environ["LOCALAPPDATA"]) / "Programs"
-        programs.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=programs) as installed:
-            stage = Path(installed) / "OpenLife"
+        with windows_stage() as stage:
             shutil.copytree(folder, stage)
             windows_read_access(stage)
             smoke(stage / "server/OpenLife.exe")

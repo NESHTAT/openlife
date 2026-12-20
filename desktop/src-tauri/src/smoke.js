@@ -5,19 +5,48 @@ if (location.pathname === '/register' && document.querySelector('[name=username]
         method: 'POST',
         headers: {'Content-Type':'application/json'},
         body: JSON.stringify({username:'demo',password:crypto.randomUUID()})
-    }).then(response => response.json()).then(({access_token}) => {
+    }).then(response => response.json()).then(async ({access_token}) => {
         if (!access_token) return
+        const profile = await fetch('/api/v1/settings/profile', {
+            headers: {Authorization:`Bearer ${access_token}`}
+        }).then(response => response.json())
+        await new Promise((resolve,reject) => {
+            const request = indexedDB.open('openlife',1)
+            request.onupgradeneeded = () => request.result.createObjectStore('pending-recordings')
+            request.onerror = () => reject(request.error)
+            request.onsuccess = () => {
+                const db = request.result
+                const tx = db.transaction('pending-recordings','readwrite')
+                const store = tx.objectStore('pending-recordings')
+                const key = `${profile.id}.1700000000000.probe`
+                store.put(new TextEncoder().encode('probe'),[key,0])
+                store.put({count:1,size:5,type:'audio/webm',marks:[{at:0,label:'Проверка'}]},key)
+                tx.oncomplete = () => {db.close();resolve()}
+                tx.onabort = () => reject(tx.error)
+            }
+        })
         localStorage.setItem('openlife.session',JSON.stringify({token:access_token}))
         location.replace('/app/record')
-    })
+    }).catch(error => {document.title = `OpenLife probe: draft setup ${error?.name || 'failed'}`})
 } else if (location.pathname === '/app/record') {
     const mini = document.querySelector('.ol-mini')
     const openMini = document.querySelector('button[aria-label="Mini OpenLife"]')
-    if (!mini && !window.probing && openMini) {
-        document.title = 'OpenLife probe: opening'
-        window.probing = 'opening'
+    const remove = mini?.querySelector('.mini-controls > button:not(.solid)')
+    if (!window.probing && openMini && document.querySelector('.rec-review-marks button')) {
+        window.probing = 'review'
+        document.title = 'OpenLife probe: opening Mini'
         openMini.click()
-    } else if (mini && window.probing === 'opening') {
+    } else if (window.probing === 'review' && remove && innerHeight < 520 &&
+        Math.abs(mini.offsetHeight - innerHeight) <= 1 && mini.offsetWidth === innerWidth) {
+        window.probing = 'deleting'
+        document.title = `OpenLife probe: deleting draft in Mini ${innerWidth}x${innerHeight}`
+        remove.click()
+    } else if (window.probing === 'review' && mini) {
+        document.title = `OpenLife probe: ${mini.dataset.state} ${mini.offsetWidth}x${mini.offsetHeight} in ${innerWidth}x${innerHeight}`
+    } else if (window.probing === 'deleting' && document.querySelector('.discard-recording[open]')) {
+        window.probing = 'discarded'
+        mini.querySelector('.discard-recording .solid').click()
+    } else if (mini?.dataset.state === 'idle' && window.probing === 'discarded') {
         document.title = 'OpenLife probe: closing'
         window.probing = 'closing'
         mini.querySelector('.mini-expand').click()

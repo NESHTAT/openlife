@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod background;
+#[cfg(target_os = "macos")]
+mod status_menu;
 mod system_audio;
 
 use std::{
@@ -13,10 +15,13 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[cfg(not(target_os = "macos"))]
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
+use tauri::{
     AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
@@ -110,6 +115,7 @@ struct Layout {
     capturing: AtomicBool,
 }
 
+#[cfg(not(target_os = "macos"))]
 struct RecorderMenu {
     state: Mutex<String>,
     toggle: MenuItem<tauri::Wry>,
@@ -118,8 +124,6 @@ struct RecorderMenu {
 }
 
 fn recorder_status(window: &WebviewWindow, state: &str, seconds: u32) -> tauri::Result<()> {
-    let active = matches!(state, "recording" | "paused");
-    let paused = state == "paused";
     window
         .state::<Layout>()
         .capturing
@@ -139,8 +143,18 @@ fn recorder_status(window: &WebviewWindow, state: &str, seconds: u32) -> tauri::
         "paused" => format!("На паузе · {clock}"),
         "review" => "Несохранённая запись".into(),
         "uploading" => "Сохранение записи".into(),
-        _ => "Mini OpenLife".into(),
+        _ => "Готов к записи".into(),
     };
+    #[cfg(target_os = "macos")]
+    return status_menu::update(window, state, &label, &clock);
+    #[cfg(not(target_os = "macos"))]
+    update_tray(window, state, &label)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn update_tray(window: &WebviewWindow, state: &str, label: &str) -> tauri::Result<()> {
+    let active = matches!(state, "recording" | "paused");
+    let paused = state == "paused";
     let Some(controls) = window.try_state::<RecorderMenu>() else {
         return Ok(());
     };
@@ -158,24 +172,30 @@ fn recorder_status(window: &WebviewWindow, state: &str, seconds: u32) -> tauri::
     }
     if let Some(tray) = window.app_handle().tray_by_id("openlife") {
         let _ = tray.set_tooltip(Some(format!("OpenLife · {label}")));
-        #[cfg(target_os = "macos")]
-        {
-            let title = match state {
-                "recording" => format!("● {clock}"),
-                "paused" => format!("Ⅱ {clock}"),
-                _ => String::new(),
-            };
-            tray.set_title(Some(title))?;
-        }
     }
     Ok(())
+}
+
+fn size_mini(window: &WebviewWindow, height: u32) -> tauri::Result<()> {
+    let size = LogicalSize::new(360, height.clamp(240, 520));
+    // GTK ignores resize requests on non-resizable windows. Constrain both
+    // dimensions instead so the webview can shrink after the draft loads.
+    #[cfg(target_os = "linux")]
+    {
+        window.set_max_size(None::<LogicalSize<u32>>)?;
+        window.set_min_size(Some(size))?;
+        window.set_max_size(Some(size))?;
+    }
+    window.set_size(size)
 }
 
 fn display(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
     let layout = window.state::<Layout>();
     let mut previous = layout.main.lock().unwrap();
     if mini && previous.is_none() {
+        #[cfg(not(target_os = "macos"))]
         let cursor = window.cursor_position()?;
+        #[cfg(not(target_os = "macos"))]
         let monitor = window
             .monitor_from_point(cursor.x, cursor.y)?
             .or(window.current_monitor()?);
@@ -189,11 +209,15 @@ fn display(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
             maximized,
         });
         window.set_min_size(None::<LogicalSize<f64>>)?;
+        #[cfg(not(target_os = "linux"))]
         window.set_resizable(false)?;
+        #[cfg(target_os = "macos")]
+        status_menu::mini_frame(window, true)?;
+        #[cfg(not(target_os = "macos"))]
         window.set_decorations(false)?;
         window.set_always_on_top(true)?;
-        let size = LogicalSize::new(360., 520.);
-        window.set_size(size)?;
+        size_mini(window, 520)?;
+        #[cfg(not(target_os = "macos"))]
         if let Some(screen) = monitor {
             let area = screen.work_area();
             let scale = screen.scale_factor();
@@ -201,8 +225,8 @@ fn display(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
             let y = area.position.y;
             let right = x + area.size.width as i32;
             let bottom = y + area.size.height as i32;
-            let width = (size.width * scale) as i32;
-            let height = (size.height * scale) as i32;
+            let width = (360. * scale) as i32;
+            let height = (520. * scale) as i32;
             let left = (cursor.x as i32 - width / 2)
                 .min(right - width - 8)
                 .max(x + 8);
@@ -216,7 +240,12 @@ fn display(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
     } else if !mini {
         if let Some(bounds) = previous.take() {
             window.set_always_on_top(false)?;
+            #[cfg(target_os = "macos")]
+            status_menu::mini_frame(window, false)?;
+            #[cfg(not(target_os = "macos"))]
             window.set_decorations(true)?;
+            #[cfg(target_os = "linux")]
+            window.set_max_size(None::<LogicalSize<u32>>)?;
             window.set_resizable(true)?;
             window.set_size(bounds.size)?;
             window.set_position(bounds.position)?;
@@ -227,6 +256,10 @@ fn display(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
         }
     }
     window.unminimize()?;
+    #[cfg(target_os = "macos")]
+    if mini {
+        status_menu::anchor_mini(window)?;
+    }
     window.show()?;
     window.set_focus()
 }
@@ -236,10 +269,23 @@ async fn desktop_mode(
     window: WebviewWindow,
     action: String,
     seconds: Option<u32>,
+    height: Option<u32>,
 ) -> Result<(), String> {
     match action.as_str() {
         "main" => display(&window, false),
         "mini" => display(&window, true),
+        "fit" => {
+            let layout = window.state::<Layout>();
+            let previous = layout.main.lock().unwrap();
+            if previous.is_some() {
+                let result = size_mini(&window, height.unwrap_or(520));
+                #[cfg(target_os = "macos")]
+                let result = result.and_then(|()| status_menu::anchor_mini(&window));
+                result
+            } else {
+                Ok(())
+            }
+        }
         "hide" => window.hide(),
         "idle" | "recording" | "paused" | "review" | "uploading" => {
             recorder_status(&window, &action, seconds.unwrap_or_default())
@@ -342,9 +388,15 @@ fn main() {
                         thread::sleep(Duration::from_millis(250));
                         let _ = probe.eval(include_str!("smoke.js"));
                     }
-                    probe.app_handle().exit(2);
+                    // A synthetic draft must not block shutdown on probe timeout.
+                    eprintln!("OpenLife window probe timed out");
+                    probe.app_handle().exit(1);
                 });
             }
+            #[cfg(target_os = "macos")]
+            status_menu::install(app.handle());
+            #[cfg(not(target_os = "macos"))]
+            {
             let mini = MenuItem::with_id(app, "mini", "Mini OpenLife", true, None::<&str>)?;
             let toggle = MenuItem::with_id(app, "toggle", "Приостановить запись", false, None::<&str>)?;
             let mark = MenuItem::with_id(app, "mark", "Добавить метку", false, None::<&str>)?;
@@ -354,11 +406,7 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "Завершить OpenLife", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&mini, &toggle, &mark, &stop, &separator, &open, &quit])?;
             app.manage(RecorderMenu { state: Mutex::new(String::new()), toggle, mark, stop });
-            let icon = if cfg!(target_os = "macos") {
-                include_bytes!("../icons/tray.png").as_slice()
-            } else {
-                include_bytes!("../icons/icon.png").as_slice()
-            };
+            let icon = include_bytes!("../icons/icon.png").as_slice();
             TrayIconBuilder::with_id("openlife")
                 .icon_templated(Image::from_bytes(icon)?)
                 .tooltip("OpenLife")
@@ -390,6 +438,7 @@ fn main() {
                     }
                 })
                 .build(app)?;
+            }
             let _ = app.global_shortcut().on_shortcut(
                 "CommandOrControl+Shift+Space",
                 |app, _, event| {

@@ -4,7 +4,8 @@ import {fmtClock,v2} from '../../api'
 
 type Draft={title:string;starts:string;connection?:string}
 const labels={goal:'Цель',habit:'Привычка',preference:'Предпочтение',task:'Задача',decision:'Решение',change:'Возможное изменение',question:'Вопрос',promise:'Обещание',related:'По теме'}
-type Point={kind:keyof typeof labels;text:string;recording_id?:string;start?:number;assignee?:string}
+type Source={text:string;recording_id?:string;start?:number;title?:string;date?:string}
+type Point=Source & {kind:keyof typeof labels;assignee?:string;deadline?:string;previous?:Source}
 export type Appointment=Draft & {id:string;link?:{id:string;kind:string;name:string};brief?:Point[]}
 const format=(stamp:string)=>new Date(stamp).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})
 
@@ -19,15 +20,34 @@ export function Schedule({items,remove}:{items:Appointment[];remove?:(id:string)
         <div>{e.title}{e.link && <a href={`/app/${e.link.kind}?key=${e.link.id}`}>Подготовиться · {e.link.name}</a>}</div>
         {remove && <button aria-label={`Удалить встречу ${e.title}`} onClick={()=>remove(e.id)}><X size={15}/></button>}
     </div>
-        {!!e.brief?.length && <details className="meeting-brief" open={selected?selected===e.id:index===0}>
-            <summary>К встрече · {e.brief.length}</summary>
-            {e.brief.map((p,i)=><a key={i} href={p.recording_id
-                ? `/app/conversations/${p.recording_id}?tab=transcript&t=${p.start}`:'/app/settings/memory'}>
-                <small>{labels[p.kind]}{p.assignee && ` · ${p.assignee}`}{p.start!=null && ` · ${fmtClock(p.start)}`}</small>
-                {p.text}
-            </a>)}
-        </details>}
+        <MeetingBrief event={e} open={selected?selected===e.id:index===0}/>
     </div>)}</>
+}
+
+function BriefSource({point,label}:{point:Source;label:string}){
+    const date=point.date && new Date(point.date).toLocaleDateString('ru-RU',{day:'numeric',month:'short',year:'numeric'})
+    const source=[point.title,date,point.start!=null && fmtClock(point.start)].filter(Boolean).join(' · ')
+    return <a href={point.recording_id
+        ? `/app/conversations/${point.recording_id}?tab=transcript&t=${point.start}`:'/app/settings/memory'}>
+        <strong>{label}</strong>
+        <span>{point.text}</span>
+        {source && <small>{source}</small>}
+    </a>
+}
+
+export function MeetingBrief({event:e,open=false}:{event:Appointment;open?:boolean}){
+    if (!e.brief?.length) return null
+    return <details className="meeting-brief" open={open}>
+            <summary>К встрече · {e.brief.length}</summary>
+            {e.brief.map((p,i)=>{
+                const due=p.deadline && `до ${new Date(`${p.deadline}T12:00`).toLocaleDateString('ru-RU')}`
+                const label=[labels[p.kind],p.assignee,due].filter(Boolean).join(' · ')
+                return <div className="brief-point" key={i}>
+                    <BriefSource point={p} label={label}/>
+                    {p.previous && <BriefSource point={p.previous} label="Ранее"/>}
+                </div>
+            })}
+        </details>
 }
 
 export function Agenda({token,connection}:{token:string;connection?:string}){

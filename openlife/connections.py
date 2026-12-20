@@ -24,6 +24,12 @@ CHANGE = re.compile(
 )
 
 
+def possible_change(text):
+    return bool(
+        CHANGE.search(text) and "?" not in text and not re.search(r"\b(?:если|возможно|не)\b", text, re.I)
+    )
+
+
 def directory(db, user):
     if not can_process(db, user):
         return {}
@@ -126,11 +132,7 @@ def preparation(db, user, group):
         tags = []
         if kinds & {"decision", "agreement"}:
             tags.append("decision")
-        if (
-            CHANGE.search(row.text)
-            and "?" not in row.text
-            and not re.search(r"\b(?:если|возможно|не)\b", row.text, re.I)
-        ):
+        if possible_change(row.text):
             tags.append("change")
         if "open_question" in kinds:
             tags.append("question")

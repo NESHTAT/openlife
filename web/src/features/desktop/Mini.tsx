@@ -1,7 +1,8 @@
 import {useEffect,useRef,useState} from 'react'
 import {ArrowLeft,ArrowRight,AudioLines,ChevronDown,AppWindow,Mic,Minus,Pause,Play,Settings2,Square} from 'lucide-react'
 import AskPage from '../meetings/AskPage'
-import {fmtClock,v2,type Conversation} from '../../api'
+import {fmtBytes,fmtClock,v2,type Conversation} from '../../api'
+import {DiscardRecording} from '../meetings/DiscardRecording'
 import {recorder} from '../../recorder'
 import {navigate} from '../../router'
 import {createVoiceWave,type VoiceWave} from '../../motion/voice-wave'
@@ -24,11 +25,44 @@ export default function Mini({token,name,expand}:{token:string;name?:string|null
     const trigger = useRef<HTMLButtonElement>(null)
     const canvas = useRef<HTMLCanvasElement>(null)
     const wave = useRef<VoiceWave|null>(null)
+    const panel=useRef<HTMLElement>(null)
+    const audio=useRef<HTMLAudioElement>(null)
+    const [deleting,setDeleting]=useState(false)
+    const [duration,setDuration]=useState(0)
+    const [position,setPosition]=useState(0)
+    const [playing,setPlaying]=useState(false)
     const {state} = snap
+    const review=state==='review'
     const live = state==='recording' || state==='paused'
     const idle = state==='idle'
     const time = idle ? 0 : Math.floor(snap.seconds)
     const clock = [Math.floor(time/3600),Math.floor(time/60)%60,time%60].map(n=>String(n).padStart(2,'0')).join(':')
+    const length=duration||time
+
+    useEffect(()=>{
+        if(chat==='open'){
+            audio.current?.pause()
+            void desktopMode('fit',520)
+            return
+        }
+        const node=panel.current!
+        const observer=new ResizeObserver(()=>{
+            void desktopMode('fit',Math.ceil(node.getBoundingClientRect().height))
+        })
+        observer.observe(node)
+        return ()=>observer.disconnect()
+    },[chat])
+    useEffect(()=>()=>{void desktopMode('fit',520)},[])
+    useEffect(()=>{
+        const player=audio.current
+        if(!player||!snap.preview||!review)return
+        const url=URL.createObjectURL(snap.preview)
+        setPosition(0)
+        setDuration(0)
+        setPlaying(false)
+        player.src=url
+        return ()=>{player.pause();URL.revokeObjectURL(url)}
+    },[snap.preview,review])
 
     useEffect(()=>{
         recorder.restorePending()
@@ -47,7 +81,7 @@ export default function Mini({token,name,expand}:{token:string;name?:string|null
             trigger.current?.focus({preventScroll:true})
         }
         const escape=(event:KeyboardEvent)=>{
-            if (event.key!=='Escape' || event.defaultPrevented || event.isComposing || assistant.current?.querySelector('dialog[open]')) return
+            if (event.key!=='Escape' || event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return
             if (chat==='open') setChat('hidden')
             else void desktopMode('hide')
         }
@@ -88,10 +122,10 @@ export default function Mini({token,name,expand}:{token:string;name?:string|null
     </> : idle ?
         <button className="solid" disabled={starting} onClick={()=>void start()}><Mic size={17}/>{starting?'Подключение…':'Начать запись'}</button>
         : <button className="solid" disabled={state==='uploading'} onClick={()=>void open('/app/record')}>
-            {state==='uploading'?'Сохранение…':'Открыть запись и сохранить'}<ArrowRight size={16}/>
+            Сохранение…
         </button>
 
-    return <><main className="ol-mini" hidden={chat==='open'} data-state={state} aria-label="Mini OpenLife">
+    return <><main ref={panel} className="ol-mini" hidden={chat==='open'} data-state={state} aria-label="Mini OpenLife">
         <header><svg width="26" height="24" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" aria-hidden="true">
             {[3,11,18,7,13,3].map((h,i)=><line key={i} x1={2+i*4} x2={2+i*4} y1={12-h/2} y2={12+h/2}/>)}
         </svg><strong>OpenLife</strong>
@@ -99,27 +133,47 @@ export default function Mini({token,name,expand}:{token:string;name?:string|null
             <button aria-label="Настройки" onClick={()=>void open('/app/settings')}><Settings2 size={17}/></button>
             <button aria-label="Скрыть Mini" onClick={()=>void desktopMode('hide')}><Minus size={18}/></button>
         </header>
-        <div className="mini-signal">
-            <output aria-label="Длительность записи">{clock}</output>
+        <div className="mini-signal" hidden={review}>
+            {!review && <output aria-label="Длительность записи">{clock}</output>}
             <canvas ref={canvas} aria-hidden="true"/>
             {idle ? <label><Mic size={14}/><select aria-label="Микрофон" value={device} onChange={e=>setDevice(e.target.value)}>
                 <option value="">Основной микрофон</option>
                 {devices.map((d,i)=><option key={d.deviceId} value={d.deviceId}>{d.label||`Микрофон ${i+1}`}</option>)}
             </select><ChevronDown size={14}/></label>
-            : <span>{state==='paused'?'На паузе':live?snap.systemAudio?'Микрофон + системный звук':'Запись идёт':state==='review'?(snap.interrupted?'Запись прервалась':'Запись готова'):'Сохранение'}</span>}
+            : <span>{state==='paused'?'На паузе':live?snap.systemAudio?'Микрофон + системный звук':'Запись идёт':'Сохранение'}</span>}
         </div>
+        {review && <div className="mini-review">
+            <div><strong>{snap.interrupted?'Запись прервалась':'Запись готова'}</strong><small>{fmtBytes(snap.pendingSize)}</small></div>
+            <audio ref={audio} preload="metadata" onDurationChange={({currentTarget:p})=>{
+                if(Number.isFinite(p.duration))setDuration(p.duration)
+            }} onTimeUpdate={({currentTarget:p})=>setPosition(p.currentTime)}
+                onPlay={()=>setPlaying(true)} onPause={()=>setPlaying(false)}/>
+            <div>
+                <button aria-label={playing?'Пауза':'Прослушать запись'} onClick={()=>{
+                    const player=audio.current!
+                    if(playing)player.pause()
+                    else void player.play().catch(()=>void open('/app/record'))
+                }}>{playing?<Pause size={15} fill="currentColor"/>:<Play size={15} fill="currentColor"/>}</button>
+                <input type="range" min={0} max={length||1} step={0.1} value={position} disabled={!length}
+                    aria-label="Позиция воспроизведения" onChange={e=>{audio.current!.currentTime=e.target.valueAsNumber}}/>
+                {length>0 && <output>{fmtClock(Math.ceil(Math.max(0,length-position)))}</output>}
+            </div>
+        </div>}
         {idle && <SystemAudio enabled={snap.systemAudio} disabled={starting}/>}
-        <div className="mini-controls">{buttons}</div>
+        <div className="mini-controls">{review?<>
+            <button className="solid" disabled={deleting} onClick={()=>void open('/app/record')}>Открыть запись</button>
+            <DiscardRecording snap={snap} audio={audio} deleting={deleting} setDeleting={setDeleting}/>
+        </>:buttons}</div>
         {snap.error && <p role="alert">{snap.error}</p>}
         <div hidden={!idle}><ProcessingPrefs token={token} onReady={setPermitted}/></div>
-        <section>
+        {(failed || !!recent?.length) && <section>
             <h2>Последние разговоры</h2>
-            {failed ? <p>Не удалось загрузить разговоры</p> : recent?.length===0 ? <p>Здесь появятся ваши записи</p> :
+            {failed ? <p>Не удалось загрузить разговоры</p> :
                 recent?.map(row=><button key={row.id} onClick={()=>void open(`/app/conversations/${row.id}`)}>
                     <AudioLines size={16}/><span>{row.title || 'Разговор'}</span>
                     <small>{row.duration_seconds!=null?fmtClock(row.duration_seconds):'…'}</small>
                 </button>)}
-        </section>
+        </section>}
         <button ref={trigger} className="mini-question" onClick={()=>setChat('open')}>Спросить OpenLife<ArrowRight size={16}/></button>
         <button className="mini-expand" onClick={()=>void open()}><AppWindow size={15}/>Открыть приложение</button>
     </main>

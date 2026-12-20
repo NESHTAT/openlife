@@ -435,8 +435,11 @@ class Recorder {
     this.releaseAudio()
     this.emitLifecycle('done')
     this.secret=null
-    void this.saving.then(()=>idbDelete(key)).catch(() => {})
-    this.set({ state: 'idle', systemAudio:false, captions: [], pendingId: null, pendingSize: 0, error: null, progress: null, uncertain: false })
+    void this.saving.then(()=>idbDelete(key)).catch(() => {
+      toast('Не удалось удалить черновик с устройства', {kind:'error'})
+      this.restorePending()
+    })
+    this.set({ state: 'idle', systemAudio:false, captions: [], marks:[], seconds:0, pendingId: null, pendingSize: 0, error: null, progress: null, uncertain: false })
   }
 
   private async finalize() {
@@ -549,13 +552,19 @@ class Recorder {
     await this.uploadOne(token, preview, pendingId, marks)
   }
 
-  async discardPending() {
-    const key = this.snapshot.pendingId
-    if (!key || this.snapshot.state !== 'review' || this.captureToken !== loadSession()?.token) return
+  async discardPending(key:string|null) {
+    if (!key || key!==this.snapshot.pendingId || this.snapshot.state !== 'review' || this.captureToken !== loadSession()?.token) return
+    try {
+      await idbDelete(key)
+    } catch {
+      toast('Не удалось удалить запись с устройства. Попробуйте ещё раз', {kind:'error'})
+      return
+    }
+    if (this.snapshot.pendingId!==key || this.snapshot.state!=='review') return
     this.captions?.cancel()
-    await idbDelete(key).catch(() => {})
     this.chunks = []
-    this.set({ state: 'idle', preview: null, captions: [], pendingId: null, pendingSize: 0, progress: null, uncertain: false, error: null })
+    this.set({ state: 'idle', preview: null, captions: [], marks:[], seconds:0, interrupted:false, pendingId: null, pendingSize: 0, progress: null, uncertain: false, error: null })
+    toast('Запись удалена', {kind:'success'})
     this.restorePending()
   }
 

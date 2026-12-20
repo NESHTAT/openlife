@@ -16,7 +16,10 @@ export function BackgroundSettings({owner}:{owner:string}) {
     const [failed,setFailed] = useState(false)
     const [hints,setHints] = useState(()=>localStorage.getItem(key(owner))==='1')
     useEffect(()=>{
-        void command('status').then(setLaunch,()=>setFailed(true))
+        const sync=()=>void command('status').then(value=>{setLaunch(value);setFailed(false)},()=>setFailed(true))
+        sync()
+        window.addEventListener('openlife:autostart',sync)
+        return ()=>window.removeEventListener('openlife:autostart',sync)
     },[])
     async function toggleLaunch() {
         setBusy(true)

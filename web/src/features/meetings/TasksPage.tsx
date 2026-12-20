@@ -37,11 +37,21 @@ export default function TasksPage({token}: {token: string}) {
     </section>
 }
 
+function useTaskVersion(){
+    const [version,refresh] = useState(0)
+    useEffect(()=>{
+        const reload=()=>refresh(n=>n+1)
+        window.addEventListener('openlife:reminders-changed',reload)
+        return ()=>window.removeEventListener('openlife:reminders-changed',reload)
+    },[])
+    return [version,refresh] as const
+}
+
 function PromiseBoard({token,due}:{token:string;due:Due}) {
     const [page,setPage] = useState(0)
     const [plan,setPlan] = useState<Commitments>()
     const [failed,setFailed] = useState(false)
-    const [version,refresh] = useState(0)
+    const [version,refresh] = useTaskVersion()
     useEffect(()=>setPage(0),[due])
     useEffect(()=>{
         const c = new AbortController()
@@ -88,7 +98,7 @@ function TaskList({token}: {token: string}) {
     const [failed, setFailed] = useState(false)
     const [saving, setSaving] = useState(false)
     const [notice, setNotice] = useState('')
-    const [version, refresh] = useState(0)
+    const [version, refresh] = useTaskVersion()
     const today = new Date().toLocaleDateString('sv-SE')
 
     useEffect(() => {

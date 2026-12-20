@@ -32,8 +32,18 @@ async function fixture(page: Page, meetingTitle:string|null=record.title) {
     '/v2/stats/conversations': {count:125, audio_seconds: 98520},
     '/v2/briefing': {
       hour:9,day:'2026-03-09',today:'2026-03-10',tomorrow:'2026-03-11',conversations:4,decisions:2,
+      appointments:[{id:'event1',title:'Презентация выставки',starts:'2026-03-10T10:30:00',brief:[
+        {kind:'change',recording_id:id,title:'Планёрка',date:'2026-03-09T12:00:00Z',start:48,text:'Открытие выставки перенесли на 20 марта.',
+          previous:{recording_id:'design',title:'Обсуждение макетов',date:'2026-03-06T12:00:00Z',start:64,text:'Договорились открыть выставку 15 марта.'}},
+        {kind:'question',recording_id:id,title:'Планёрка',date:'2026-03-09T12:00:00Z',start:96,text:'Кто проведёт первую экскурсию?'},
+        {kind:'task',recording_id:id,title:'Планёрка',date:'2026-03-09T12:00:00Z',start:115,text:'Подтвердить время монтажа',assignee:'Анна',deadline:'2026-03-12'},
+      ]}],
+      morning:{
+        event:{id:'event1',title:'Презентация выставки',starts:'2026-03-10T10:30:00'},
+        tasks:[{id:'a',recording_id:id,title:'Планёрка',description:'Согласовать макеты афиши',deadline:'2026-03-10',start:42,priority:'high'}],
+        promises:[{segment_id:'p',recording_id:id,title:'Планёрка',text:'Пришлю список гостей',observed_at:'2026-03-06T09:00:00',start:93,status:'suggested'}],
+      },
       reminders:[
-        {id:'a',recording_id:id,title:'Планёрка',description:'Согласовать макеты афиши',deadline:'2026-03-10',start:42,priority:'high'},
         {id:'b',recording_id:id,title:'Открытие выставки',description:'Передать материалы в печать',assignee:'Анна',deadline:'2026-03-11',start:81,priority:'normal'},
       ],
     },
@@ -136,6 +146,41 @@ test('напоминания откладываются отдельно от у
   await expect(page.locator('.bell-reminder')).toHaveCount(1)
   await page.getByRole('menuitem',{name:/Пересмотреть цель/i}).click()
   await expect(page.locator('.personal-focus')).toContainText(goal.text)
+})
+
+test('из напоминания можно назначить срок обещанию и завершить задачу',async({page},info)=>{
+  await fixture(page)
+  await page.setViewportSize({width:320,height:680})
+  const today=new Date().toLocaleDateString('sv-SE')
+  const promise={kind:'promise',id:'s',revision:'a'.repeat(64),text:'Я отправлю список гостей',days:4,recording_id:id,start:93}
+  const task={...promise,kind:'task',id:'t',deadline:today,days:0,revision:'b'.repeat(64)}
+  let step=0
+  await page.route('**/api/v2/reminders?*',route=>route.fulfill({json:[promise]}))
+  await page.route('**/api/v2/reminders/action?*',route=>{
+    const request=route.request().postDataJSON()
+    expect(request).toEqual(step===0
+      ?{action:'schedule',id:'s',kind:'promise',revision:promise.revision,deadline:today}
+      :{action:'done',id:'t',kind:'task',revision:task.revision})
+    return route.fulfill({json:step++===0?[task]:[]})
+  })
+  await page.route('**/api/v2/meetings/tasks?*',route=>route.fulfill({json:step===1?
+    [{...task,meeting:id,status:'accepted',version:2}]:[]}))
+  await page.goto(`${origin}/app/tasks`)
+  await expect(page.getByText('Здесь пока нет задач')).toBeVisible()
+  await page.getByRole('button',{name:/Уведомления, напоминаний: 1/}).click()
+  const panel=page.locator('.bell-panel')
+  await expect(panel.getByText('Задать срок')).toBeVisible()
+  if(process.env.OPENLIFE_SYNTHETIC_SCREENSHOTS==='1')await panel.screenshot({path:info.outputPath('reminder.png'),animations:'disabled'})
+  await panel.getByText('Задать срок').click()
+  await expect(panel.getByLabel('Срок задачи')).toHaveValue(today)
+  expect(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true)
+  await panel.getByText('Сохранить').click()
+  await expect(panel.getByText('Перенести срок')).toBeVisible()
+  await expect(page.locator('.board-item h2')).toHaveText(task.text)
+  await panel.getByText('Выполнено').click()
+  await expect(panel.getByText('Пока пусто')).toBeVisible()
+  await expect(page.getByText('Здесь пока нет задач')).toBeVisible()
+  expect(step).toBe(2)
 })
 
 test('фоновый режим Desktop предлагает Mini один раз и не включает запись',async({page})=>{
@@ -430,6 +475,41 @@ test('карточка участника ограничивает поиск, �
   await page.getByText('Новый чат').click()
   await expect(page.locator('.ask-quote')).toHaveCount(0)
   await expect(page.getByText('Выбранные разговоры')).toHaveCount(0)
+})
+
+test('обзор недели разделяет проекты и показывает ближайшие сроки со ссылками на реплики',async({page},info)=>{
+  const calls=await fixture(page)
+  const point={recording_id:id,start:42}
+  const projects=[
+    {name:'Галерея',count:3,items:[
+      {...point,kind:'next',label:'Согласовать макеты афиши',assignee:'Анна',deadline:'2026-03-19'},
+      {...point,kind:'next',label:'Подтвердить дату монтажа',assignee:'Иван',deadline:'2026-03-16',start:16},
+      {...point,kind:'next',label:'Утвердить смету',deadline:'2026-03-20',start:58},
+      {...point,kind:'change',label:'Открытие выставки перенесли на 20 марта.',start:95},
+      {...point,kind:'question',label:'Кто проведёт первую экскурсию?',start:113},
+      {...point,kind:'done',label:'Передать текст в печать',start:132},
+    ]},
+    {name:'Мастерская',count:1,items:[{...point,kind:'decision',label:'Решили открыть набор в мае.'}]},
+  ]
+  await page.route('**/api/v2/day?*',route=>route.fulfill({json:{
+    conversations:[record],stats:{audio_seconds:142,tasks_confirmed:4},digest:[],projects,
+  }}))
+  await page.goto(origin+'/app/day?date=2026-03-15&view=digest&period=week')
+  const review=page.getByRole('region',{name:'По проектам'})
+  await expect(review.getByRole('link').first()).toHaveAttribute('href',`/app/conversations/${id}?tab=transcript&t=16`)
+  await expect(review.getByRole('link').first()).toContainText('Иван · срок 16 марта')
+  await expect(review.getByText('Решили открыть набор в мае.')).toBeHidden()
+  await expect(page.getByText('В записях пока нет решений, поручений и вопросов')).toHaveCount(0)
+  for(const width of [1280,390]){
+    await page.setViewportSize({width,height:930})
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
+    if(process.env.OPENLIFE_SYNTHETIC_SCREENSHOTS==='1')await review.screenshot({path:info.outputPath(`weekly-${width}.png`),animations:'disabled'})
+  }
+  await review.getByRole('button',{name:/Показать ещё/}).click()
+  await expect(review.getByText('Утвердить смету')).toBeVisible()
+  await review.getByText('Мастерская').click()
+  await expect(review.getByText('Решили открыть набор в мае.')).toBeVisible()
+  expect(calls).not.toContain('/v2/chat')
 })
 
 test('общая тема связывает цитаты и переносит в чат черновик с периодом', async ({page}) => {
@@ -790,6 +870,23 @@ test('архив сохраняет фильтры при догрузке и с
   await expect(page.locator('.conv-card')).toHaveCount(0)
 })
 
+test('утренняя сводка обновляется после начала встречи и скрывается при пустом плане',async({page})=>{
+  await fixture(page)
+  await page.clock.install({time:new Date('2026-03-10T09:00:00')})
+  const event={id:'next',title:'Встреча редакции',starts:'2026-03-10T09:02:00'}
+  let first=true
+  await page.route('**/api/v2/briefing?*',async route=>{
+    const morning={event:first?event:null,tasks:[],promises:[]}
+    first=false
+    await route.fulfill({json:{hour:9,today:'2026-03-10',reminders:[],morning}})
+  })
+  await page.goto(origin+'/app')
+  const summary=page.getByRole('region',{name:'Утренняя сводка'})
+  await expect(summary.getByText('Встреча редакции')).toBeVisible()
+  await page.clock.fastForward(125000)
+  await expect(summary).toHaveCount(0)
+})
+
 for (const width of [390, 1280]) {
   test(`кабинет ${width}px: запись, архив, источник протокола и управление сессиями`, async ({page}, info) => {
     await page.setViewportSize({width, height:width < 700 ? 844 : 980})
@@ -810,9 +907,21 @@ for (const width of [390, 1280]) {
     expect(calls.filter(s => s === '/v2/conversations')).toHaveLength(1)
     await expect(page.getByText('27 ч 22 мин аудио')).toBeVisible()
     await expect(page.getByRole('heading',{name:'Доброе утро, Алексей'})).toBeVisible()
+    const morning = page.getByRole('region',{name:'Утренняя сводка'})
+    await expect(morning.getByRole('link',{name:/10:30 Презентация выставки/})).toHaveAttribute('href','/app/day?calendar=1&event=event1')
+    await expect(page.getByText('Презентация выставки',{exact:true})).toHaveCount(1)
+    await expect(morning.getByRole('link',{name:/Пришлю список гостей/})).toHaveAttribute('href',`/app/conversations/${id}?tab=transcript&t=93`)
+    await expect(morning.getByText('Передать материалы в печать')).toHaveCount(0)
     await expect(page.getByRole('link',{name:/Вчера · 4 разговора · 2 решения/})).toHaveAttribute('href','/app/day?date=2026-03-09&view=digest')
     await expect(page.getByRole('link',{name:/Сегодня Согласовать макеты афиши/})).toHaveAttribute('href',`/app/conversations/${id}?tab=transcript&t=42`)
     await inspect('home')
+    await morning.getByText('К встрече · 3').click()
+    const brief=morning.locator('.meeting-brief')
+    await expect(brief.getByRole('link',{name:/Возможное изменение/})).toHaveAttribute('href',`/app/conversations/${id}?tab=transcript&t=48`)
+    await expect(brief.getByRole('link',{name:/Ранее/})).toHaveAttribute('href','/app/conversations/design?tab=transcript&t=64')
+    await expect(brief.getByText('Задача · Анна · до 12.03.2026')).toBeVisible()
+    if(process.env.OPENLIFE_SYNTHETIC_SCREENSHOTS==='1')await brief.screenshot({path:info.outputPath('preparation.png'),animations:'disabled'})
+    await morning.getByText('К встрече · 3').click()
     await page.getByRole('button',{name:'В избранное: План команды'}).click()
     await expect(page.getByRole('button',{name:'Убрать из избранного: План команды'})).toBeVisible()
     expect(calls).toContain(`/v2/conversations/${id}/bookmark`)
