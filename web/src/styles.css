@@ -4510,6 +4510,9 @@ h1, h2, h3, h4, p {
 .discard-recording p { margin:.6rem 0 1.4rem; line-height:1.5; font-size:.94rem; }
 .discard-recording .rec-controls { justify-content:flex-end; gap:.5rem; }
 .discard-recording button { min-height:44px; }
+.meeting-deletion strong {display:block;margin-top:1rem;overflow-wrap:anywhere;font-weight:550}
+.meeting-deletion .rec-controls button {flex:1 0 auto}
+.meeting-deletion .rec-controls .solid {background:var(--ink);color:var(--surface)}
 .record-room .rec-footnote { border-top:1px solid var(--border); padding-top:1rem;text-align:center;font-size:.81rem; }
 .settings-page { max-width:62rem; }
 .settings-page .settings-stack { grid-template-columns:clamp(13rem,20vw,15rem) minmax(0,1fr); align-items:start; gap:clamp(1rem,3vw,2rem); }
