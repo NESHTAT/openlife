@@ -7,6 +7,7 @@ import secrets
 from collections import Counter
 from contextlib import suppress
 from datetime import date, datetime, time, timedelta
+from hashlib import sha256
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -25,6 +26,8 @@ from .connections import directory, preparation
 from .day_points import distinct_points, local_points, visible_recordings
 from .extract import PROMISE_VERBS, promise_recipient, promise_text
 from .llm import ProviderError, authorization, endpoint
+from .meetings.api import Change, change
+from .meetings.domain import default_workspace
 from .meetings.models import Meeting
 from .memory_v2 import INJECTION, case_variants, current_excerpt, hybrid, search_terms, terms
 from .model_keys import ModelOwner
@@ -49,6 +52,7 @@ from .models_v2 import Insight, Speaker
 from .personal import notes
 from .privacy import can_process, lock_user
 from .themes import recurring_themes
+from .weekly_projects import weekly_projects
 
 router = APIRouter(prefix="/api/v2")
 IMPORTANT_KINDS = ("decision", "agreement", "deadline", "open_question")
@@ -284,6 +288,8 @@ def open_promises(
         text = promise_text(row.text)
         if not text or row.assignee or INJECTION.search(row.text):
             continue
+        if for_reminders and row.task_id and row.description != text:
+            continue
         if offset:
             offset -= 1
             continue
@@ -370,7 +376,11 @@ def day(
         if ids
         else {}
     )
-    summary = day_digest(session, user, ids, period) if digest else {}
+    summary = (
+        day_digest(session, user, ids, period, week_start=start.date() if period == "week" else None)
+        if digest
+        else {}
+    )
     if digest and not summary["truncated"]:
         task_counts = Counter(p["status"] for p in summary["digest"] if p["kind"] == "task")
     return {
@@ -402,7 +412,7 @@ def day(
     }
 
 
-def day_digest(session, user, ids, period="day"):
+def day_digest(session, user, ids, period="day", *, week_start=None):
     from .chat import allowed
 
     points = day_highlights(session, user, ids, digest=True) if ids else []
@@ -411,6 +421,7 @@ def day_digest(session, user, ids, period="day"):
         extra, partial = local_points(session, user, ids)
         points.extend(extra)
         truncated |= partial
+    projects = weekly_projects(session, user, ids, points, week_start, truncated) if week_start else None
     points = distinct_points(points)
     counts = Counter()
     items = []
@@ -421,6 +432,7 @@ def day_digest(session, user, ids, period="day"):
             items.append(point)
     return {
         "digest": items,
+        **({"projects": projects} if projects is not None else {}),
         "truncated": truncated or len(points) > len(items),
         "ai_allowed": settings().llm_mode != "off"
         and allowed(session, user)
@@ -507,9 +519,22 @@ def briefing(user: Owner, session: DB, tz: str = "UTC"):
         .where(Recording.status == "ready")
         .with_only_columns(func.count())
     )
-    pending = commitments(user, session, until=local - timedelta(days=3), limit=3)["items"]
-    personal = notes(session, user, active=True) if can_process(session, user) else []
+    allowed = can_process(session, user)
+    personal = notes(session, user, active=True) if allowed else []
+    morning = None
+    if allowed and 5 <= local.hour < 12:
+        plan = daily_plan(user, session, local, tz)
+        tasks = plan["reminders"][:3]
+        sources = {task["segment_id"] for task in tasks}
+        promises = [item for item in plan["pending"] if item["segment_id"] not in sources][:2]
+        morning = {"event": next(iter(plan["appointments"]), None), "tasks": tasks, "promises": promises}
+        sources.update(item["segment_id"] for item in promises)
+        rows = [row for row in rows if row.segment_id not in sources]
+        pending = []
+    else:
+        pending = commitments(user, session, until=local - timedelta(days=3), limit=3)["items"]
     return {
+        "morning": morning,
         "appointments": upcoming(session, user, 3, personal),
         "goals": [item["text"] for item in personal if item["kind"] == "goal"][:3],
         "weekly": {"end": sunday, "count": weekly},
@@ -544,6 +569,7 @@ def priority_tasks(session, user, today, *, plan=False):
         session.execute(
             select(
                 Task.id,
+                Task.segment_id,
                 Task.description,
                 Task.assignee,
                 Task.deadline,
@@ -562,6 +588,7 @@ def priority_tasks(session, user, today, *, plan=False):
                 Meeting.user_id == user,
                 Recording.user_id == user,
                 Meeting.archived.is_(False),
+                Meeting.info["transcript_deleted"].astext.is_distinct_from("true"),
                 Recording.status == "ready",
                 Task.status.in_(("accepted", "in_progress")),
                 relevant,
@@ -579,6 +606,10 @@ def today_plan(user: Owner, session: DB, tz: str = "UTC"):
     local = local_time(tz)
     if not can_process(session, user):
         return {"processing_required": True}
+    return daily_plan(user, session, local, tz)
+
+
+def daily_plan(user, session, local, tz):
     today = local.date()
     _, stop = tz_bounds(today, tz)
     tasks = priority_tasks(session, user, today, plan=True)
@@ -1096,14 +1127,17 @@ def reminders_for(session, user, local):
         return []
     today = local.date()
     tasks = session.execute(
-        select(Task, TranscriptSegment.recording_id, TranscriptSegment.start)
+        select(Task, TranscriptSegment.recording_id, TranscriptSegment.start, Meeting.version)
         .join(TranscriptSegment, TranscriptSegment.id == Task.segment_id)
         .join(Recording, Recording.id == TranscriptSegment.recording_id)
+        .outerjoin(Meeting, (Meeting.recording_id == Recording.id) & (Meeting.user_id == user))
         .where(
             Task.user_id == user,
             TranscriptSegment.user_id == user,
             Recording.user_id == user,
             Recording.status == "ready",
+            Meeting.archived.is_not(True),
+            Meeting.info["transcript_deleted"].astext.is_distinct_from("true"),
             Task.status.in_(("accepted", "in_progress")),
             Task.deadline <= today + timedelta(days=1),
             Task.assignee.is_(None),
@@ -1117,13 +1151,15 @@ def reminders_for(session, user, local):
         dict(
             kind="task",
             id=task.id,
+            version=version,
+            status=task.status,
             text=task.description,
             deadline=task.deadline,
             days=(task.deadline - today).days,
             recording_id=rid,
             start=start,
         )
-        for task, rid, start in tasks
+        for task, rid, start, version in tasks
     ]
     promises = open_promises(user, session, None, now() - timedelta(days=3), 2, for_reminders=True)
     for row in promises["items"]:
@@ -1131,12 +1167,18 @@ def reminders_for(session, user, local):
             dict(
                 kind="promise",
                 id=row["segment_id"],
+                version=row["version"],
+                status=row["status"],
+                task_id=row["task_id"],
                 text=row["text"],
                 days=(today - row["observed_at"].astimezone(local.tzinfo).date()).days,
                 recording_id=row["recording_id"],
                 start=row["start"],
             )
         )
+    for item in items:
+        # A legacy edit can change the task without incrementing the meeting version.
+        item["revision"] = sha256(json.dumps(item, default=str, sort_keys=True).encode()).hexdigest()
     goal = session.scalar(
         select(PersonalNote)
         .where(
@@ -1157,6 +1199,76 @@ def reminders_for(session, user, local):
 @router.get("/reminders")
 def reminders(user: Owner, session: DB, tz: str = "UTC"):
     return reminders_for(session, user, local_time(tz))
+
+
+class ReminderAction(BaseModel):
+    kind: Literal["task", "promise"]
+    id: UUID
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    action: Literal["done", "schedule"]
+    deadline: date | None = None
+
+
+@router.post("/reminders/action")
+def reminder_action(body: ReminderAction, user: Owner, session: DB, tz: str = "UTC"):
+    local = local_time(tz)
+    if (body.action == "schedule") != (body.deadline is not None) or (
+        body.deadline and body.deadline < local.date()
+    ):
+        raise HTTPException(422, "invalid_deadline")
+    lock_user(session, user)
+    stale = HTTPException(409, "reminder_changed")
+    row = next(
+        (r for r in reminders_for(session, user, local) if r["kind"] == body.kind and r["id"] == body.id),
+        None,
+    )
+    if not row or row["revision"] != body.revision:
+        raise stale
+    rid = row["recording_id"]
+    meeting = session.scalar(
+        select(Meeting).where(Meeting.recording_id == rid, Meeting.user_id == user).with_for_update()
+    )
+    if (meeting.version if meeting else None) != row["version"]:
+        raise stale
+    if not meeting:
+        meeting = default_workspace(owned_record(session, user, rid))
+        session.add(meeting)
+        session.flush()
+    task = session.scalar(
+        select(Task)
+        .where(
+            Task.user_id == user, Task.id == body.id if body.kind == "task" else Task.segment_id == body.id
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if task:
+        if (
+            task.description != row["text"]
+            or task.status != row["status"]
+            or task.deadline != row.get("deadline")
+            or task.assignee
+            or task.meeting_assignee_id
+        ):
+            raise stale
+    elif body.kind == "promise" and row["task_id"] is None:
+        task = Task(user_id=user, segment_id=body.id, description=row["text"])
+        session.add(task)
+        session.flush()
+    else:
+        raise stale
+    patch = {"status": "done"}
+    if body.deadline:
+        patch = {"deadline": body.deadline.isoformat()}
+        if task.status == "suggested":
+            patch["status"] = "accepted"
+    change(
+        rid,
+        Change(version=meeting.version, op="task", data={"id": str(task.id), "patch": patch}),
+        user,
+        session,
+    )
+    return reminders_for(session, user, local)
 
 
 class Snooze(BaseModel):

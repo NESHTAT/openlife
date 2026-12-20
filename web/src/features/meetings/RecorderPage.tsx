@@ -1,4 +1,5 @@
 import {ProcessingPrefs} from './ProcessingPrefs'
+import {DiscardRecording} from './DiscardRecording'
 import {SystemAudio} from '../desktop/SystemAudio'
 import {Selection} from '../../motion/Selection'
 import {memo, useEffect, useLayoutEffect, useRef, useState, type RefObject} from 'react'
@@ -88,6 +89,8 @@ export function RecorderPage({token, onOpenRecorded}: { token: string; onOpenRec
     const [localSpeech, setLocalSpeech] = useState(false)
     const [audioUrl, setAudioUrl] = useState('')
     const review = useRef<HTMLAudioElement>(null)
+    const [deleting,setDeleting] = useState(false)
+    const discardProps={snap,audio:review,deleting,setDeleting}
     useEffect(() => {
         if (!snap.preview) {setAudioUrl(''); return}
         const url = URL.createObjectURL(snap.preview)
@@ -280,11 +283,7 @@ export function RecorderPage({token, onOpenRecorded}: { token: string; onOpenRec
                             }} disabled={snap.state === 'paused'}>
                                 <Icon name="flag" size={16}/> Отметить момент
                             </motion.button>
-                            <motion.button className="ghost" {...tap} onClick={() => {
-                                if (window.confirm('Остановить и удалить эту запись вместе с отметками?')) recorder.cancel()
-                            }}>
-                                <Icon name="close" size={16}/> Отменить запись
-                            </motion.button>
+                            <DiscardRecording {...discardProps} active/>
                         </div>
                         <div className="device-row">
                             <label style={{flex: 1, display: 'grid', gap: '.3rem'}} className="muted">
@@ -344,10 +343,8 @@ export function RecorderPage({token, onOpenRecorded}: { token: string; onOpenRec
                         {permitted && <p>{localSpeech ? 'Whisper расшифрует запись на этом компьютере' :
                             'Для расшифровки запись будет отправлена на сервер'}</p>}
                         <div className="rec-controls">
-                            {permitted && <button className="solid" onClick={() => void recorder.retryPending()}>Сформировать протокол</button>}
-                            <button onClick={() => {
-                                if (window.confirm('Удалить локальную запись и все её отметки?')) void recorder.discardPending()
-                            }}>Удалить</button>
+                            {permitted && <button className="solid" disabled={deleting} onClick={() => void recorder.retryPending()}>Сформировать протокол</button>}
+                            <DiscardRecording {...discardProps}/>
                         </div>
                     </> : snap.state!=='uploading' && <p>
                         {permitted ? localSpeech ? 'Whisper расшифровывает речь на этом компьютере без интернета' :

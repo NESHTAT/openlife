@@ -1,4 +1,24 @@
 .day-feed { max-width: 70rem; }
+.weekly-projects { margin:1.75rem 0; overflow-wrap:anywhere; }
+.weekly-projects h2 { font-size:1.22rem; letter-spacing:-.03em; margin:0; }
+.weekly-projects p { margin:.4rem 0 1rem; font-size:.88rem; }
+.weekly-projects details { padding:0 clamp(1rem,3vw,1.5rem); background:var(--fill); border-radius:var(--radius); margin-bottom:.65rem; }
+.weekly-projects summary { cursor:pointer; display:flex; align-items:center; gap:.65rem; min-height:3.6rem; padding:.7rem 0; }
+.weekly-projects summary::-webkit-details-marker { display:none; }
+.weekly-projects summary strong { margin-right:auto; font-size:1.05rem; font-weight:580; }
+.weekly-projects summary span,.weekly-projects small { color:var(--muted); font-size:.83rem; }
+.weekly-projects summary span,.weekly-projects svg { flex:none; }
+.weekly-projects details[open] summary svg { transform:rotate(180deg); }
+.weekly-group { display:grid; grid-template-columns:minmax(10rem,25%) minmax(0,1fr); gap:1rem; padding:.95rem 0; border-top:1px solid var(--line); }
+.weekly-group h3 { margin:0; font-size:.88rem; line-height:1.6; font-weight:550; }
+.weekly-group a { display:block; line-height:1.5; min-height:44px; }
+.weekly-group a + a { margin-top:.85rem; }
+.weekly-group a:hover span { text-decoration:underline; text-underline-offset:.2rem; }
+.weekly-group small { display:flex; align-items:center; gap:.35rem; margin-top:.25rem; }
+.weekly-projects button { margin-bottom:1rem; background:var(--surface); min-height:44px; }
+@media(max-width:650px) {
+    .weekly-group { grid-template-columns:minmax(0,1fr); gap:.4rem; }
+}
 .day-digest section > div { max-width: 52rem; }
 .day-digest summary { width: fit-content; cursor: pointer; color: var(--muted); font-size: .86rem; padding: .5rem 0; }
 .day-digest blockquote { margin: .25rem 0 .6rem; padding-left: .9rem; border-left: 2px solid var(--line); line-height: 1.5; }

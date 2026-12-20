@@ -126,7 +126,11 @@
 .personal-notes small,.meeting-brief small { display:block; font-size:.8rem; color:var(--muted); line-height:1.55; }
 .meeting-brief summary { cursor:pointer; font-weight:550; }
 .meeting-brief a,.personal-goal { display:block; padding:.75rem 0; overflow-wrap:anywhere; line-height:1.5; }
-.meeting-brief a:hover { text-decoration:underline; text-underline-offset:.2rem; }
+.brief-point + .brief-point { border-top:1px solid var(--line); }
+.brief-point strong { display:block; font-size:.86rem; font-weight:550; margin-bottom:.2rem; }
+.brief-point small { margin-top:.2rem; }
+.brief-point a + a { margin:0 0 .85rem .25rem; padding:.1rem 0 .1rem 1rem; border-left:2px solid var(--line); }
+.meeting-brief a:hover span { text-decoration:underline; text-underline-offset:.2rem; }
 .personal-goal + .personal-goal { border-top:1px solid var(--border); }
 article.connections { position:relative; }
 article.connections > button:first-child { position:absolute; bottom:100%; left:0; padding-inline:0; }
