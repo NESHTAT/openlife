@@ -197,6 +197,19 @@ def test_briefing_local_day_and_priorities(monkeypatch):
     assert [row["days"] for row in result] == [-1, 1]
     assert client.get(url + tz, headers=auth).json() == result
     assert client.get(path, headers=auth).json()["reminders"] == morning["reminders"]
+    action = url + "/action" + tz
+    change = dict(kind="task", id=items[0]["id"], revision=items[0]["revision"], action="schedule")
+    assert client.post(action, headers=auth, json=change).status_code == 422
+    change["deadline"] = today.isoformat()
+    assert client.post(action, headers=stranger, json=change).status_code == 409
+    moved = client.post(action, headers=auth, json=change).json()
+    assert [row["days"] for row in moved] == [0, 1]
+    assert client.post(action, headers=auth, json=change).status_code == 409
+    with Session(engine()) as db, db.begin():
+        db.get(Task, UUID(items[0]["id"])).deadline = today - timedelta(days=1)
+    # A classic task edit can leave the meeting version unchanged.
+    change["revision"] = moved[0]["revision"]
+    assert client.post(action, headers=auth, json=change).status_code == 409
     monkeypatch.setattr(api_product, "now", lambda: instant + timedelta(days=1))
     assert [r["days"] for r in client.get(url + tz, headers=auth).json()] == [-2, -1, 0]
     with Session(engine()) as db, db.begin():
@@ -274,9 +287,24 @@ def test_reminders_only_include_current_owner_confirmed_promises_and_active_goal
         ).json()
         == items[:1]
     )
+    action = url + "/action"
+    schedule = dict(
+        kind="promise",
+        id=items[0]["id"],
+        revision=items[0]["revision"],
+        action="schedule",
+        deadline=stamp.date().isoformat(),
+    )
+    tasks = client.post(action, headers=auth, json=schedule).json()
+    assert len(tasks) == 1 and tasks[0]["kind"] == "task" and tasks[0]["days"] == 0
+    assert client.post(action, headers=auth, json=schedule).status_code == 409
+    done = dict(kind="task", id=tasks[0]["id"], revision=tasks[0]["revision"], action="done")
+    assert client.post(action, headers=auth, json=done).json() == []
+    assert client.get(home, headers=auth).json()["morning"]["promises"] == []
     consent(client, auth, False)
     assert client.get(url, headers=auth).json() == []
     assert client.get(home, headers=auth).json()["morning"] is None
+    assert client.post(action, headers=auth, json=schedule).status_code == 409
 
 
 def test_day_current_sources_without_memory(monkeypatch):

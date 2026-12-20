@@ -4,7 +4,7 @@ import {fmtClock, json, v2} from '../../api'
 import {navigate} from '../../router'
 import {toast} from '../../toast-store'
 
-type Source = {recording_id:string; start:number; days:number}
+type Source = {recording_id:string; start:number; days:number; revision?:string;deadline?:string}
 type Reminder = {id:string; text:string} & (
     {kind:'goal'} | ({kind:'promise'|'task'} & Source)
 )
@@ -55,25 +55,34 @@ export function useReminders(token:string,open:boolean) {
         }
     },[token,open])
 
-    async function snooze({id,kind}:Reminder,days:1|7){
+    async function change(row:Reminder,action:1|7|'done'|'schedule',deadline?:string){
         if(saving.current)return
+        const {id,kind}=row
+        const pause=typeof action==='number'
         saving.current=true
         current.current?.abort()
         setBusy(true)
         try{
-            const items=await v2<Reminder[]>(token,`/reminders/snooze?${zone()}`,json('POST',{id,kind,days}))
+            const body=pause?{id,kind,days:action}:{id,kind,action,deadline,revision:row.kind!=='goal' && row.revision}
+            const items=await v2<Reminder[]>(token,`/reminders/${pause?'snooze':'action'}?${zone()}`,json('POST',body))
             setRows(items)
-            toast(days===1?'Напомним завтра':'Напомним через неделю')
+            window.dispatchEvent(new Event('openlife:reminders-changed'))
+            toast(action===1?'Напомним завтра':action===7?'Напомним через неделю':action==='done'?'Отмечено как выполненное':'Срок сохранён')
         }catch(e){
-            toast(e instanceof Error && e.message==='reminder_changed'
-                ?'Напоминание уже изменилось':'Не удалось отложить напоминание',{kind:'error'})
-            if(e instanceof Error && e.message==='reminder_changed')setRows(old=>old.filter(row=>row.kind!==kind || row.id!==id))
+            const stale=e instanceof Error && ['reminder_changed','stale_workspace'].includes(e.message)
+            toast(stale?'Напоминание уже изменилось':pause?'Не удалось отложить напоминание':'Не удалось сохранить изменение',{kind:'error'})
+            if(stale){
+                setRows(old=>old.filter(item=>item.kind!==kind || item.id!==id))
+                window.dispatchEvent(new Event('openlife:reminders-changed'))
+            }
         }finally{saving.current=false;setBusy(false)}
     }
-    return {rows,busy,snooze}
+    return {rows,busy,change}
 }
 
 export function ReminderList({state,close}:{state:ReturnType<typeof useReminders>;close:()=>void}) {
+    const [editing,setEditing]=useState<string>()
+    const today=new Date().toLocaleDateString('sv-SE')
     if(!state.rows.length)return null
     return <>
         <header>НАПОМИНАНИЯ</header>
@@ -87,10 +96,28 @@ export function ReminderList({state,close}:{state:ReturnType<typeof useReminders
                 <span><small>{label(row)}{row.kind!=='goal' && ` · ${fmtClock(row.start)}`}</small>
                     <span>{row.text}</span></span>
             </button>
-            <div role="group" aria-label="Отложить напоминание">
-                <button role="menuitem" disabled={state.busy} onClick={()=>void state.snooze(row,1)}>До завтра</button>
-                <button role="menuitem" disabled={state.busy} onClick={()=>void state.snooze(row,7)}>На неделю</button>
-            </div>
+            {row.kind!=='goal' && row.revision && (editing===row.revision ?
+                <form className="reminder-schedule" onSubmit={event=>{
+                    event.preventDefault()
+                    const date=String(new FormData(event.currentTarget).get('deadline'))
+                    setEditing(undefined)
+                    void state.change(row,'schedule',date)
+                }}>
+                    <label>Срок задачи<input type="date" name="deadline" required min={today}
+                        defaultValue={row.deadline && row.deadline>=today?row.deadline:today}/></label>
+                    <div role="group" aria-label="Изменить срок">
+                        <button type="button" onClick={()=>setEditing(undefined)}>Отмена</button>
+                        <button disabled={state.busy}>Сохранить</button>
+                    </div>
+                </form> :
+                <div role="group" aria-label="Действия с задачей">
+                    <button role="menuitem" disabled={state.busy} onClick={()=>void state.change(row,'done')}>Выполнено</button>
+                    <button role="menuitem" disabled={state.busy} onClick={()=>setEditing(row.revision)}>{row.deadline?'Перенести срок':'Задать срок'}</button>
+                </div>)}
+            {(row.kind==='goal'||!row.revision||editing!==row.revision) && <div role="group" aria-label="Отложить напоминание">
+                <button role="menuitem" disabled={state.busy} onClick={()=>void state.change(row,1)}>До завтра</button>
+                <button role="menuitem" disabled={state.busy} onClick={()=>void state.change(row,7)}>На неделю</button>
+            </div>}
         </motion.div>)}
     </>
 }

@@ -48,10 +48,12 @@ export function useBriefing(token:string, version:number) {
         }
         refresh()
         document.addEventListener('visibilitychange',refresh)
+        window.addEventListener('openlife:reminders-changed',refresh)
         return () => {
             window.clearTimeout(timer)
             current?.abort()
             document.removeEventListener('visibilitychange',refresh)
+            window.removeEventListener('openlife:reminders-changed',refresh)
         }
     }, [token,version])
     return data

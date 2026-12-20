@@ -148,6 +148,41 @@ test('напоминания откладываются отдельно от у
   await expect(page.locator('.personal-focus')).toContainText(goal.text)
 })
 
+test('из напоминания можно назначить срок обещанию и завершить задачу',async({page},info)=>{
+  await fixture(page)
+  await page.setViewportSize({width:320,height:680})
+  const today=new Date().toLocaleDateString('sv-SE')
+  const promise={kind:'promise',id:'s',revision:'a'.repeat(64),text:'Я отправлю список гостей',days:4,recording_id:id,start:93}
+  const task={...promise,kind:'task',id:'t',deadline:today,days:0,revision:'b'.repeat(64)}
+  let step=0
+  await page.route('**/api/v2/reminders?*',route=>route.fulfill({json:[promise]}))
+  await page.route('**/api/v2/reminders/action?*',route=>{
+    const request=route.request().postDataJSON()
+    expect(request).toEqual(step===0
+      ?{action:'schedule',id:'s',kind:'promise',revision:promise.revision,deadline:today}
+      :{action:'done',id:'t',kind:'task',revision:task.revision})
+    return route.fulfill({json:step++===0?[task]:[]})
+  })
+  await page.route('**/api/v2/meetings/tasks?*',route=>route.fulfill({json:step===1?
+    [{...task,meeting:id,status:'accepted',version:2}]:[]}))
+  await page.goto(`${origin}/app/tasks`)
+  await expect(page.getByText('Здесь пока нет задач')).toBeVisible()
+  await page.getByRole('button',{name:/Уведомления, напоминаний: 1/}).click()
+  const panel=page.locator('.bell-panel')
+  await expect(panel.getByText('Задать срок')).toBeVisible()
+  if(process.env.OPENLIFE_SYNTHETIC_SCREENSHOTS==='1')await panel.screenshot({path:info.outputPath('reminder.png'),animations:'disabled'})
+  await panel.getByText('Задать срок').click()
+  await expect(panel.getByLabel('Срок задачи')).toHaveValue(today)
+  expect(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true)
+  await panel.getByText('Сохранить').click()
+  await expect(panel.getByText('Перенести срок')).toBeVisible()
+  await expect(page.locator('.board-item h2')).toHaveText(task.text)
+  await panel.getByText('Выполнено').click()
+  await expect(panel.getByText('Пока пусто')).toBeVisible()
+  await expect(page.getByText('Здесь пока нет задач')).toBeVisible()
+  expect(step).toBe(2)
+})
+
 test('фоновый режим Desktop предлагает Mini один раз и не включает запись',async({page})=>{
   await fixture(page)
   await page.route('**/api/v1/settings/profile',r=>r.fulfill({json:{id:'fixture-owner',onboarding:4}}))

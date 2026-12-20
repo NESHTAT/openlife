@@ -7,6 +7,7 @@ import secrets
 from collections import Counter
 from contextlib import suppress
 from datetime import date, datetime, time, timedelta
+from hashlib import sha256
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -25,6 +26,8 @@ from .connections import directory, preparation
 from .day_points import distinct_points, local_points, visible_recordings
 from .extract import PROMISE_VERBS, promise_recipient, promise_text
 from .llm import ProviderError, authorization, endpoint
+from .meetings.api import Change, change
+from .meetings.domain import default_workspace
 from .meetings.models import Meeting
 from .memory_v2 import INJECTION, case_variants, current_excerpt, hybrid, search_terms, terms
 from .model_keys import ModelOwner
@@ -283,6 +286,8 @@ def open_promises(
     for row in session.execute(query.execution_options(yield_per=100)):
         text = promise_text(row.text)
         if not text or row.assignee or INJECTION.search(row.text):
+            continue
+        if for_reminders and row.task_id and row.description != text:
             continue
         if offset:
             offset -= 1
@@ -1115,14 +1120,17 @@ def reminders_for(session, user, local):
         return []
     today = local.date()
     tasks = session.execute(
-        select(Task, TranscriptSegment.recording_id, TranscriptSegment.start)
+        select(Task, TranscriptSegment.recording_id, TranscriptSegment.start, Meeting.version)
         .join(TranscriptSegment, TranscriptSegment.id == Task.segment_id)
         .join(Recording, Recording.id == TranscriptSegment.recording_id)
+        .outerjoin(Meeting, (Meeting.recording_id == Recording.id) & (Meeting.user_id == user))
         .where(
             Task.user_id == user,
             TranscriptSegment.user_id == user,
             Recording.user_id == user,
             Recording.status == "ready",
+            Meeting.archived.is_not(True),
+            Meeting.info["transcript_deleted"].astext.is_distinct_from("true"),
             Task.status.in_(("accepted", "in_progress")),
             Task.deadline <= today + timedelta(days=1),
             Task.assignee.is_(None),
@@ -1136,13 +1144,15 @@ def reminders_for(session, user, local):
         dict(
             kind="task",
             id=task.id,
+            version=version,
+            status=task.status,
             text=task.description,
             deadline=task.deadline,
             days=(task.deadline - today).days,
             recording_id=rid,
             start=start,
         )
-        for task, rid, start in tasks
+        for task, rid, start, version in tasks
     ]
     promises = open_promises(user, session, None, now() - timedelta(days=3), 2, for_reminders=True)
     for row in promises["items"]:
@@ -1150,12 +1160,18 @@ def reminders_for(session, user, local):
             dict(
                 kind="promise",
                 id=row["segment_id"],
+                version=row["version"],
+                status=row["status"],
+                task_id=row["task_id"],
                 text=row["text"],
                 days=(today - row["observed_at"].astimezone(local.tzinfo).date()).days,
                 recording_id=row["recording_id"],
                 start=row["start"],
             )
         )
+    for item in items:
+        # A legacy edit can change the task without incrementing the meeting version.
+        item["revision"] = sha256(json.dumps(item, default=str, sort_keys=True).encode()).hexdigest()
     goal = session.scalar(
         select(PersonalNote)
         .where(
@@ -1176,6 +1192,76 @@ def reminders_for(session, user, local):
 @router.get("/reminders")
 def reminders(user: Owner, session: DB, tz: str = "UTC"):
     return reminders_for(session, user, local_time(tz))
+
+
+class ReminderAction(BaseModel):
+    kind: Literal["task", "promise"]
+    id: UUID
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    action: Literal["done", "schedule"]
+    deadline: date | None = None
+
+
+@router.post("/reminders/action")
+def reminder_action(body: ReminderAction, user: Owner, session: DB, tz: str = "UTC"):
+    local = local_time(tz)
+    if (body.action == "schedule") != (body.deadline is not None) or (
+        body.deadline and body.deadline < local.date()
+    ):
+        raise HTTPException(422, "invalid_deadline")
+    lock_user(session, user)
+    stale = HTTPException(409, "reminder_changed")
+    row = next(
+        (r for r in reminders_for(session, user, local) if r["kind"] == body.kind and r["id"] == body.id),
+        None,
+    )
+    if not row or row["revision"] != body.revision:
+        raise stale
+    rid = row["recording_id"]
+    meeting = session.scalar(
+        select(Meeting).where(Meeting.recording_id == rid, Meeting.user_id == user).with_for_update()
+    )
+    if (meeting.version if meeting else None) != row["version"]:
+        raise stale
+    if not meeting:
+        meeting = default_workspace(owned_record(session, user, rid))
+        session.add(meeting)
+        session.flush()
+    task = session.scalar(
+        select(Task)
+        .where(
+            Task.user_id == user, Task.id == body.id if body.kind == "task" else Task.segment_id == body.id
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if task:
+        if (
+            task.description != row["text"]
+            or task.status != row["status"]
+            or task.deadline != row.get("deadline")
+            or task.assignee
+            or task.meeting_assignee_id
+        ):
+            raise stale
+    elif body.kind == "promise" and row["task_id"] is None:
+        task = Task(user_id=user, segment_id=body.id, description=row["text"])
+        session.add(task)
+        session.flush()
+    else:
+        raise stale
+    patch = {"status": "done"}
+    if body.deadline:
+        patch = {"deadline": body.deadline.isoformat()}
+        if task.status == "suggested":
+            patch["status"] = "accepted"
+    change(
+        rid,
+        Change(version=meeting.version, op="task", data={"id": str(task.id), "patch": patch}),
+        user,
+        session,
+    )
+    return reminders_for(session, user, local)
 
 
 class Snooze(BaseModel):
