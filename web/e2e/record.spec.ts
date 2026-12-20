@@ -13,7 +13,48 @@ async function downloadAudio(page:Page) {
   finally { await download.delete() }
 }
 
+test('Панель Mac загружает заголовки только по запросу и очищает их при блокировке',async({page})=>{
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,'platform',{value:'MacIntel'})
+    localStorage.setItem('openlife.session',JSON.stringify({token:'fixture'}))
+    Object.assign(window,{__OPENLIFE_DESKTOP__:true,__TAURI_INTERNALS__:{
+      invoke:async (_:string,{panel}:{panel?:string})=>{
+        if(panel)document.documentElement.dataset.panel=panel
+      }
+    }})
+  })
+  let locked=false,reads=0
+  await page.route('**/api/**',route=>{
+    const url=new URL(route.request().url())
+    if(url.pathname.endsWith('/desktop/lock') && route.request().method()==='POST')locked=true
+    if(url.pathname.endsWith('/conversations') && url.search==='?limit=3'){
+      reads++
+      return route.fulfill({json:[{id:'sample',title:'Планы на неделю',recorded_at:'2026-03-10T09:00:00Z',duration_seconds:65}]})
+    }
+    const json=url.pathname.includes('/desktop/lock')?{locked}:url.pathname.endsWith('/settings/profile')?
+      {id:'00000000-0000-4000-8000-000000000001',onboarding:4}:url.pathname.endsWith('/stats/menu')?
+        {total:12,today:1,favorites:2,tasks:3}:[]
+    return route.fulfill({json})
+  })
+  await page.goto(origin+'/app/record')
+  await expect(page.getByRole('button',{name:'Начать запись'})).toBeVisible()
+  const show=(recent:boolean)=>page.evaluate(detail=>{window.dispatchEvent(new CustomEvent('openlife:panel',{detail}))},recent)
+  const root=page.locator('html')
+  await show(false)
+  await expect(root).toHaveAttribute('data-panel',/"total":12/)
+  expect(reads).toBe(0)
+  await show(true)
+  await expect(root).toHaveAttribute('data-panel',/Планы на неделю.*1:05/)
+  await page.evaluate(()=>{window.dispatchEvent(new Event('openlife:lock'))})
+  await expect(page.locator('.desktop-lock')).toBeVisible()
+  await expect(root).toHaveAttribute('data-panel','{"clear":true}')
+  await show(true)
+  await expect(root).toHaveAttribute('data-panel',/заблокирован/)
+  expect(reads).toBe(1)
+})
+
 test('Mini и кабинет управляют одной записью без повторного доступа к микрофону', async ({page})=>{
+  const uploadedMarks:number[]=[]
   await page.addInitScript(()=>{
     localStorage.setItem('openlife.session',JSON.stringify({token:'fixture'}))
     Object.assign(window,{
@@ -32,6 +73,11 @@ test('Mini и кабинет управляют одной записью без
   })
   await page.route('**/api/**',route=>{
     const path=new URL(route.request().url()).pathname
+    if(route.request().method()==='POST' && path.endsWith('/recordings'))return route.fulfill({json:{id:'saved'}})
+    if(route.request().method()==='POST' && path.endsWith('/conversations/saved/marks')){
+      uploadedMarks.push(route.request().postDataJSON().start)
+      return route.fulfill({json:{id:String(uploadedMarks.length)}})
+    }
     if(path.endsWith('/protection/draft'))return route.fulfill({json:{protected:false}})
     const json=path.includes('/desktop/lock')?{locked:false}:path.endsWith('/settings/profile')?{id:'00000000-0000-4000-8000-000000000001',onboarding:4,name:'Тест'}:
       path.endsWith('/chat/config')?{allowed:true,models:['Qwen3'],local_ai:true}:
@@ -54,6 +100,12 @@ test('Mini и кабинет управляют одной записью без
   await expect(mini.getByText('Планёрка')).toBeVisible()
   await button('Начать запись').click()
   await expect(mini.locator('output')).not.toHaveText('00:00:00')
+  const markButton=button('Отметить момент')
+  await markButton.focus()
+  await page.keyboard.press('Enter')
+  await expect(mini.getByText(/^Отметка · /)).toBeVisible()
+  const stamp=(await mini.getByText(/^Отметка · /).innerText()).split(' · ')[1]
+  const firstTime=await mini.locator('output').innerText()
   await expect(mini.locator('.mini-expand')).toBeInViewport({ratio:1})
   if(process.env.OPENLIFE_MINI_SCREENSHOT)await page.screenshot({path:process.env.OPENLIFE_MINI_SCREENSHOT})
   await expect(page.locator('html')).toHaveAttribute('data-tray',/^recording:[1-9]/)
@@ -86,9 +138,11 @@ test('Mini и кабинет управляют одной записью без
   await expect(question).toHaveValue('А кто отвечает?')
   await expect(quote).toBeVisible()
   await button('К диктофону').click()
+  await expect(mini.locator('output')).not.toHaveText(firstTime)
   await menu('mark')
   await menu('toggle')
   await expect(mini.getByText('На паузе')).toBeVisible()
+  await expect(markButton).toBeDisabled()
   await expect(page.locator('html')).toHaveAttribute('data-tray',/^paused:/)
   await menu('mark')
   await menu('settings')
@@ -104,18 +158,31 @@ test('Mini и кабинет управляют одной записью без
   await page.setViewportSize({width:360,height:520})
   await expect(mini.getByText('Запись готова')).toBeVisible()
   await expect(mini.locator('.mini-review output')).toBeVisible()
-  await button('Прослушать запись').click()
+  const marks=mini.getByRole('list',{name:'Отметки'})
+  await expect(marks.getByRole('button')).toHaveCount(2)
+  await expect(marks.locator('time').first()).toHaveText(stamp)
+  const times=(await marks.locator('time').allTextContents()).map(text=>{
+    const [minutes,seconds]=text.split(':').map(Number)
+    return minutes*60+seconds
+  })
+  await marks.getByRole('button').first().click()
   await expect(button('Пауза')).toBeVisible()
+  await expect.poll(()=>mini.locator('audio').evaluate(audio=>audio.currentTime)).toBeGreaterThanOrEqual(1)
   await button('Удалить').click()
   await expect(page.getByRole('dialog',{name:'Удалить запись?'})).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(button('Прослушать запись')).toBeVisible()
   await mini.getByText('Запись готова').click()
-  if(process.env.OPENLIFE_REVIEW_SCREENSHOT)await mini.screenshot({path:process.env.OPENLIFE_REVIEW_SCREENSHOT})
+  await expect(mini.locator('.mini-expand')).toBeInViewport({ratio:1})
+  await page.evaluate(()=>{document.documentElement.dataset.workspace='dark'})
+  if(process.env.OPENLIFE_REVIEW_SCREENSHOT)await mini.screenshot({path:process.env.OPENLIFE_REVIEW_SCREENSHOT,animations:'disabled'})
   await button('Открыть запись').click()
-  await expect(page.locator('.rec-review-marks button')).toHaveCount(1)
+  await expect(page.locator('.rec-review-marks button')).toHaveCount(2)
   await expect(page.locator('audio[controls]')).toHaveAttribute('src',/^blob:/)
   await expect(page.locator('html')).toHaveAttribute('data-captures','1')
+  expect(uploadedMarks).toEqual([])
+  await button('Сформировать протокол').click()
+  await expect.poll(()=>uploadedMarks).toEqual(times)
 })
 
 test('Открытие Mini из трея не теряется во время проверки блокировки',async({page})=>{
@@ -410,6 +477,12 @@ test('при потере микрофона Mini останавливает т�
   await button('Начать запись').click()
   const clock=page.locator('.ol-mini output')
   await expect(clock).not.toHaveText('00:00:00')
+  await button('Отметить момент').evaluate(el=>{
+    (el as HTMLButtonElement).click()
+    window.dispatchEvent(new CustomEvent('openlife:desktop',{detail:'mark'}))
+  })
+  await expect(page.getByText(/^Отметка · /)).toBeVisible()
+  const stamp=(await page.getByText(/^Отметка · /).innerText()).split(' · ')[1]
   await page.evaluate(()=>window.dispatchEvent(new Event('disconnect-mic')))
   await expect(page.locator('.ol-mini')).toContainText('Запись прервалась')
   const stopped=await clock.innerText()
@@ -425,6 +498,7 @@ test('при потере микрофона Mini останавливает т�
   }))).toBe(true)
   await page.reload()
   await expect(page.locator('.rec-action')).toContainText('Запись прервалась')
+  await expect(page.locator('.rec-review-marks time')).toHaveText([stamp])
   await expect(page.locator('audio[controls]')).toHaveAttribute('src',/^blob:/)
   const duration=await page.evaluate(async bytes=>{
     const ctx=new AudioContext()
@@ -675,6 +749,195 @@ for(const encrypted of [false,true])test(`после перезагрузки д
   await page.reload()
   await expect(page.getByRole('button',{name:'Начать запись'})).toBeVisible()
   await expect(page.locator('audio[controls]')).toHaveCount(0)
+})
+
+test('Mini проверяет согласие и адрес перед отправкой, повторяет с тем же ключом и ждёт расшифровку',async({page})=>{
+  await page.addInitScript(()=>{
+    localStorage.setItem('openlife.session',JSON.stringify({token:'fixture'}))
+    Object.assign(window,{__OPENLIFE_DESKTOP__:true,__TAURI_INTERNALS__:{invoke:async()=>{}}})
+  })
+  const keys:string[]=[]
+  const grants:unknown[]=[]
+  let locked=false,enabled=false,ready=false,host='first.example'
+  let release!:()=>void
+  const response=new Promise<void>(resolve=>{release=resolve})
+  await page.route('**/api/**',async route=>{
+    const req=route.request()
+    const path=new URL(req.url()).pathname
+    if(path.endsWith('/desktop/lock')&&req.method()==='POST')locked=true
+    if(path.endsWith('/desktop/lock/unlock'))locked=false
+    if(req.method()==='PUT'){
+      grants.push(req.postDataJSON())
+      if(path.endsWith('/asr/consent'))enabled=true
+    }
+    if(path.endsWith('/recordings')&&req.method()==='POST'){
+      keys.push(req.headers()['idempotency-key'])
+      if(keys.length===1)return route.abort()
+      await response
+      return route.fulfill({json:{id:'saved',status:'queued'},headers:{'Preference-Applied':'return-existing'}})
+    }
+    const json=path.includes('/desktop/lock')?{locked}:path.endsWith('/settings/profile')?
+      {id:'00000000-0000-4000-8000-000000000001',onboarding:4}:
+      path.endsWith('/protection/draft')?{protected:false}:
+      path.endsWith('/settings/privacy')?{accepted:true,retention_days:7}:
+      path.includes('/asr/')?{enabled,available:true,local:false,model:'Whisper',host,scope:host}:
+      path.endsWith('/activity/saved')?{record:{id:'saved',status:ready?'ready':'queued'},sequence:ready?2:1,
+        run_id:'run',generation:1,events:[{stage:ready?'ready':'transcribing'}]}:[]
+    return route.fulfill({json})
+  })
+  await page.goto(origin+'/app/record')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await button('Mini OpenLife').click()
+  await page.setViewportSize({width:360,height:520})
+  const mini=page.locator('.ol-mini')
+  await button('Начать запись').click()
+  await expect(mini.locator('output')).not.toHaveText('00:00:00')
+  await button('Завершить').click()
+  await expect(button('Расшифровать')).toHaveCount(0)
+  await button('Разрешить обработку').click()
+  await expect(mini.locator('.mini-method')).toContainText('first.example')
+  expect(grants).toEqual([{accepted:true,scope:'first.example'}])
+  host='second.example'
+  await button('Расшифровать').click()
+  await expect(mini.locator('.mini-method')).toContainText(host)
+  expect(keys).toEqual([])
+  await button('Расшифровать').click()
+  await expect(mini.getByRole('alert')).toContainText('Черновик сохранён')
+  await expect(button('Прослушать запись')).toBeVisible()
+  await button('Повторить отправку').dblclick()
+  await expect.poll(()=>keys.length).toBe(2)
+  expect(keys[0]).toBeTruthy()
+  expect(keys[1]).toBe(keys[0])
+  await expect(mini.getByRole('button',{name:/Передаём запись|Ждём подтверждения/})).toBeDisabled()
+  release()
+  await expect(mini.getByText('Распознаём речь')).toBeVisible()
+  await expect(page).toHaveURL(/\/app\/record$/)
+  await button('Заблокировать OpenLife').click()
+  await expect(mini).toHaveCount(0)
+  ready=true
+  await page.getByLabel('Пароль аккаунта',{exact:true}).fill('demo-valid')
+  await button('Разблокировать').click()
+  await expect(mini.getByText('Расшифровка готова')).toBeVisible()
+  await button('Открыть встречу').click()
+  await expect(page).toHaveURL(/\/app\/conversations\/saved$/)
+  expect(keys).toHaveLength(2)
+})
+
+test('три отложенные записи: выбор в Mini, удаление средней, изоляция и восстановление',async({page})=>{
+  const owner='00000000-0000-4000-8000-000000000001'
+  let profile=owner
+  let uploads=0
+  let locked=false
+  await page.addInitScript(()=>{
+    localStorage.setItem('openlife.session',JSON.stringify({token:'fixture'}))
+    Object.assign(window,{__OPENLIFE_DESKTOP__:true,__TAURI_INTERNALS__:{invoke:async()=>{}}})
+    const read=IDBObjectStore.prototype.getAll
+    IDBObjectStore.prototype.getAll=function(...args){
+      if(this.name==='pending-recordings')document.documentElement.dataset.readAudio='yes'
+      return read.apply(this,args)
+    }
+  })
+  await page.route('**/api/**',route=>{
+    const path=new URL(route.request().url()).pathname
+    if(path.endsWith('/recordings')&&route.request().method()==='POST')uploads++
+    if(path.endsWith('/desktop/lock') && route.request().method()==='POST')locked=true
+    if(path.endsWith('/desktop/lock/unlock'))locked=false
+    const json=path.includes('/desktop/lock')?{locked}:path.endsWith('/settings/profile')?{id:profile,onboarding:4}:
+      path.endsWith('/asr/config')?{local:true,available:true,enabled:true}:path.endsWith('/settings/privacy')?{accepted:true}:
+      path.endsWith('/protection/draft')?{protected:true,key:Buffer.alloc(32,7).toString('base64')}:[]
+    return route.fulfill({json})
+  })
+  await page.goto(origin+'/app/record')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  const list=page.getByRole('region',{name:'Черновики на устройстве'})
+  const rows=list.getByRole('button')
+  const names=['Смета','Афиша','Открытие']
+  for(const [i,name] of names.entries()){
+    await button('Начать запись').click()
+    await expect(page.locator('.rec-timer')).toHaveText(/:0[1-9]$/)
+    await page.getByPlaceholder('например: договорились о сроках').fill(name)
+    await button('Отметить момент').click()
+    await button('Остановить запись').click()
+    await button('Оставить на потом').click()
+    await expect(rows).toHaveCount(i+1)
+  }
+  await page.reload()
+  await expect(rows).toHaveCount(3)
+  await button('Mini OpenLife').click()
+  await page.setViewportSize({width:360,height:520})
+  await expect(rows).toHaveCount(3)
+  await expect(page.locator('html')).not.toHaveAttribute('data-read-audio','yes')
+  await expect(page.locator('.mini-expand')).toBeInViewport({ratio:1})
+  if(process.env.OPENLIFE_DRAFTS_SCREENSHOT)await page.locator('.ol-mini').screenshot({path:process.env.OPENLIFE_DRAFTS_SCREENSHOT,animations:'disabled'})
+  await rows.nth(1).click()
+  await expect(page.locator('.mini-marks')).toContainText('Афиша')
+  await button('Прослушать запись').click()
+  await expect(button('Пауза')).toBeVisible()
+  const player=await page.locator('.mini-review audio').elementHandle()
+  await button('Заблокировать OpenLife').click()
+  await expect(page.locator('.desktop-lock')).toBeVisible()
+  await expect(page.locator('.local-drafts,.mini-review')).toHaveCount(0)
+  expect(await player!.evaluate(node=>(node as HTMLAudioElement).paused)).toBe(true)
+  await page.getByLabel('Пароль аккаунта',{exact:true}).fill('demo-valid')
+  await button('Разблокировать').click()
+  await expect(page.locator('.mini-marks')).toContainText('Афиша')
+  await button('Удалить').click()
+  await button('Удалить запись').click()
+  await expect(rows).toHaveCount(2)
+  profile='00000000-0000-4000-8000-000000000002'
+  await page.reload()
+  await expect(button('Начать запись')).toBeVisible()
+  await expect(rows).toHaveCount(0)
+  profile=owner
+  await page.evaluate(id=>new Promise<void>((resolve,reject)=>{
+    const req=indexedDB.open('openlife')
+    req.onsuccess=()=>{
+      const tx=req.result.transaction('pending-recordings','readwrite')
+      tx.objectStore('pending-recordings').put({version:1},`${id}.1000000000000.broken`)
+      tx.oncomplete=()=>{req.result.close();resolve()}
+      tx.onabort=()=>reject(tx.error)
+    }
+  }),owner)
+  await page.reload()
+  await expect(rows).toHaveCount(3)
+  await expect(rows.last()).toBeDisabled()
+  for(const [i,name] of ['Открытие','Смета'].entries()){
+    await rows.nth(i).click()
+    await expect(page.locator('.rec-review-marks')).toContainText(name)
+    await button('Оставить на потом').click()
+    await expect(rows).toHaveCount(3)
+  }
+  expect(uploads).toBe(0)
+})
+
+test('при нехватке места можно скачать аудио и повторить сохранение черновика',async({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('openlife.session',JSON.stringify({token:'fixture'})))
+  await page.route('**/api/**',route=>route.fulfill({json:route.request().url().endsWith('/settings/profile')?
+    {id:'00000000-0000-4000-8000-000000000001',onboarding:4}:[]}))
+  await page.goto(origin+'/app/record')
+  await page.evaluate(()=>{
+    const put=IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put=function(value,key){
+      if(this.name==='pending-recordings' && !document.body.dataset.space)throw new DOMException('Full','QuotaExceededError')
+      return put.call(this,value,key)
+    }
+  })
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await button('Начать запись').click()
+  await expect(page.locator('.rec-timer')).toHaveText(/:0[1-9]$/)
+  await button('Отметить момент').click()
+  await button('Остановить запись').click()
+  await expect(button('Оставить на потом')).toHaveCount(0)
+  await button('Повторить сохранение').click()
+  await expect(page.getByText(/Не удалось сохранить черновик/)).toBeVisible()
+  const original=await downloadAudio(page)
+  await page.evaluate(()=>{document.body.dataset.space='ok'})
+  await button('Повторить сохранение').click()
+  await expect(page.locator('.local-drafts button')).toBeVisible()
+  await page.reload()
+  await page.locator('.local-drafts button').click()
+  await expect(page.locator('.rec-review-marks button')).toHaveCount(1)
+  expect(await downloadAudio(page)).toEqual(original)
 })
 
 test('диктофон открывает старый черновик с отметками только у владельца',async({page})=>{

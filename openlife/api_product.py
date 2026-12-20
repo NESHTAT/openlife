@@ -640,6 +640,22 @@ def daily_plan(user, session, local, tz):
     }
 
 
+@router.get("/stats/menu")
+def menu_counts(user: Owner, session: DB, tz: str = "UTC"):
+    start, stop = tz_bounds(local_time(tz).date(), tz)
+    total, today = session.execute(
+        select(
+            func.count(Recording.id),
+            func.count(Recording.id).filter(Recording.recorded_at >= start, Recording.recorded_at < stop),
+        ).where(Recording.user_id == user)
+    ).one()
+    favorites = session.scalar(select(func.count()).select_from(Bookmark).where(Bookmark.user_id == user))
+    tasks = session.scalar(
+        select(func.count(Task.id)).where(Task.user_id == user, Task.status.in_(("accepted", "in_progress")))
+    )
+    return {"total": total, "today": today, "favorites": favorites, "tasks": tasks}
+
+
 @router.get("/stats/conversations")
 def conversation_count(
     user: Owner, session: DB, since: AwareDatetime, until: AwareDatetime

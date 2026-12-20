@@ -270,8 +270,13 @@ async fn desktop_mode(
     action: String,
     seconds: Option<u32>,
     height: Option<u32>,
+    panel: Option<String>,
 ) -> Result<(), String> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = panel;
     match action.as_str() {
+        #[cfg(target_os = "macos")]
+        "panel" => status_menu::panel(&window, panel.unwrap_or_default()),
         "main" => display(&window, false),
         "mini" => display(&window, true),
         "fit" => {

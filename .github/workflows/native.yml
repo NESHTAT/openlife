@@ -52,7 +52,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth dbus-x11
+          sudo apt-get install -y squashfs-tools libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth dbus-x11 gstreamer1.0-plugins-good
       - name: Configure Inno Setup
         if: runner.os == 'Windows'
         run: |
@@ -61,7 +61,7 @@ jobs:
           $inno | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - run: npm --prefix web ci
       - run: npm --prefix web run build
-      - name: Build, transcribe and reopen the same recording
+      - name: Build, upgrade from 0.8.0 and recover interrupted WebView drafts
         env:
           OPENLIFE_UPDATE_PUBLIC_KEY: ${{ vars.OPENLIFE_UPDATE_PUBLIC_KEY }}
           OPENLIFE_CHECK_UPGRADE: "1"

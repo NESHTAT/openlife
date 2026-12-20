@@ -91,6 +91,89 @@ async function fixture(page: Page, meetingTitle:string|null=record.title) {
   return calls
 }
 
+test('удаление в карточке: отмена, ошибка, повтор и три разных результата без системного confirm',async({page})=>{
+  await fixture(page)
+  await page.addInitScript(()=>{window.confirm=()=>false})
+  const operations:string[]=[]
+  let version=1
+  await page.route(`**/api/v2/meetings/${id}`,route=>route.fulfill({json:{
+    ...record,date,version,archived:true,info:{template_spec:spec,tracks:[],transcript_deleted:version===3},
+    participants:[],mapping:{},tasks:[],analysis:[],comments:[],turns:[],rows:[],
+    protocol:version===1?{status:'draft',fields:{'Краткое содержание':quote}}:{status:'deleted'},
+  }}))
+  await page.route(`**/api/v2/meetings/${id}/changes`,async route=>{
+    const body=route.request().postDataJSON()
+    operations.push(body.op)
+    if(operations.length===1)return route.fulfill({status:503,json:{detail:'unavailable'}})
+    expect(body.version).toBe(version)
+    await route.fulfill({json:{version:++version}})
+  })
+  await page.route(`**/api/v1/recordings/${id}`,route=>{
+    operations.push(route.request().method())
+    return route.fulfill({status:204})
+  })
+  await page.route('**/api/v2/conversations?*',route=>route.fulfill({json:[]}))
+  await page.goto(`${origin}/app/conversations/${id}`)
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  const dialog=page.getByRole('dialog')
+  for(const [index,[name,submit,consequence]] of [
+    ['Удалить протокол','Удалить протокол','Аудиозапись, расшифровка и задачи останутся'],
+    ['Удалить расшифровку и протокол','Удалить тексты','Аудиозапись и отметки останутся'],
+    ['Удалить встречу','Удалить встречу','Другие встречи и ранее скачанные файлы останутся'],
+  ].entries()){
+    await page.setViewportSize(index===1?{width:390,height:844}:{width:1280,height:840})
+    await button('Форматы и действия').click()
+    const trigger=page.locator('#meeting-options').getByRole('button',{name,exact:true})
+    await trigger.click()
+    await expect(dialog).toContainText(consequence)
+    await expect(dialog).toContainText(record.title)
+    await expect(dialog.getByText('Отмена')).toBeFocused()
+    if(process.env.OPENLIFE_DELETE_SCREENSHOT)await page.screenshot({path:`${process.env.OPENLIFE_DELETE_SCREENSHOT}-${index}.png`,animations:'disabled'})
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+    expect(operations).toHaveLength(index?index+1:0)
+    await trigger.click()
+    await dialog.getByRole('button',{name:submit,exact:true}).evaluate(node=>{
+      const b=node as HTMLButtonElement
+      b.click();b.click()
+    })
+    if(index===0){
+      await expect(dialog.getByRole('alert')).toContainText('Не удалось подтвердить')
+      expect(operations).toEqual(['delete_protocol'])
+      await button('Повторить удаление').click()
+      await expect(page.getByText(/Протокол удалён — аудио/)).toBeVisible()
+    }else if(index===1){
+      await expect(page.getByText('Осталась только аудиозапись')).toBeVisible()
+      await expect(page.getByRole('alert')).toHaveCount(0)
+    }
+    await expect(dialog).toHaveCount(0)
+  }
+  await expect(page).toHaveURL(origin+'/app/conversations')
+  await expect(page.getByText('Разговоров пока нет')).toBeVisible()
+  expect(operations).toEqual(['delete_protocol','delete_protocol','delete_transcript','DELETE'])
+})
+
+test('старое подтверждение не действует после смены встречи или блокировки',async({page})=>{
+  const calls=await fixture(page)
+  await page.addInitScript(()=>Object.assign(window,{__OPENLIFE_DESKTOP__:true,__TAURI_INTERNALS__:{invoke:async()=>{}},confirm:()=>false}))
+  await page.route('**/api/v2/desktop/lock',route=>route.fulfill({json:{locked:route.request().method()==='POST'}}))
+  await page.goto(`${origin}/app/conversations/${id}`)
+  for(const action of ['navigate','lock']){
+    await page.getByRole('button',{name:'Форматы и действия'}).click()
+    await page.getByRole('button',{name:'Удалить протокол',exact:true}).click()
+    const old=await page.locator('.meeting-deletion .solid').elementHandle()
+    if(action==='navigate'){
+      await page.evaluate(()=>{history.pushState(null,'','/app/conversations/other');window.dispatchEvent(new PopStateEvent('popstate'))})
+    }else await page.evaluate(()=>{window.dispatchEvent(new Event('openlife:lock'))})
+    await expect(page.locator('.meeting-deletion')).toHaveCount(0)
+    await old!.evaluate(node=>(node as HTMLButtonElement).click())
+    if(action==='navigate')await page.goBack()
+    else await expect(page.locator('.desktop-lock')).toBeVisible()
+  }
+  expect(calls.filter(path=>path.endsWith('/changes'))).toEqual([])
+})
+
 test('запись без названия получает заголовок и имя файла при скачивании протокола',async({page})=>{
   await fixture(page,null)
   await page.route(`**/api/v2/activity/${id}`,route=>route.fulfill({json:{

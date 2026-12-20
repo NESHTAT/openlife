@@ -1,20 +1,44 @@
 import {useEffect,useRef,useState} from 'react'
-import {ArrowLeft,ArrowRight,AudioLines,ChevronDown,AppWindow,Mic,Minus,Pause,Play,Settings2,Square} from 'lucide-react'
+import {ArrowLeft,ArrowRight,AudioLines,Bookmark,ChevronDown,AppWindow,Mic,Minus,Pause,Play,Settings2,Square} from 'lucide-react'
 import AskPage from '../meetings/AskPage'
-import {fmtBytes,fmtClock,v2,type Conversation} from '../../api'
+import {fmtBytes,fmtClock,request,v2,type Conversation,type Privacy} from '../../api'
+import {describe,useActivity} from '../../activity'
 import {DiscardRecording} from '../meetings/DiscardRecording'
+import {LocalDrafts,KeepDraft} from '../meetings/LocalDrafts'
 import {recorder} from '../../recorder'
 import {navigate} from '../../router'
 import {createVoiceWave,type VoiceWave} from '../../motion/voice-wave'
-import {ProcessingPrefs} from '../meetings/ProcessingPrefs'
+import {ProcessingPrefs,type SpeechConfig} from '../meetings/ProcessingPrefs'
 import {desktopMode} from './bridge'
 import {SystemAudio} from './SystemAudio'
 import {LockButton} from './Lock'
 import './mini.css'
 
+function MiniResult({id,token,open}:{id:string;token:string;open:(path:string)=>Promise<void>}){
+    const {snapshot,notice,connection}=useActivity(id,token,true)
+    const state=snapshot?.record.status
+    const status=notice || (state==='ready'?'Расшифровка готова':
+        state==='failed'||state==='upload_failed'?'Не удалось расшифровать запись':
+        state==='cancelled'?'Обработка остановлена':
+        connection==='offline'?'Нет сети · Проверим статус после подключения':
+        snapshot?describe(snapshot):'Запись принята · Ожидаем расшифровку')
+    return <div className="mini-result">
+        <div role="status">{status}</div>
+        <div>
+            <button onClick={()=>void open(`/app/conversations/${id}`)}>Открыть встречу</button>
+            <button onClick={()=>recorder.dismissResult()}>Скрыть</button>
+        </div>
+    </div>
+}
+
 export default function Mini({token,name,expand}:{token:string;name?:string|null;expand:()=>Promise<boolean>}) {
     const [snap,setSnap] = useState(recorder.snapshot)
     const [permitted,setPermitted] = useState(false)
+    const [speech,setSpeech]=useState<SpeechConfig>()
+    const [checking,setChecking]=useState(false)
+    const [checkError,setCheckError]=useState('')
+    const [revision,refresh]=useState(0)
+    const check=useRef<AbortController|null>(null)
     const [starting,setStarting] = useState(false)
     const [devices,setDevices] = useState<MediaDeviceInfo[]>([])
     const [device,setDevice] = useState('')
@@ -36,8 +60,49 @@ export default function Mini({token,name,expand}:{token:string;name?:string|null
     const live = state==='recording' || state==='paused'
     const idle = state==='idle'
     const time = idle ? 0 : Math.floor(snap.seconds)
+    const lastMark=snap.marks.at(-1)
+    const marked=state==='recording' && lastMark && time-lastMark.at<2
     const clock = [Math.floor(time/3600),Math.floor(time/60)%60,time%60].map(n=>String(n).padStart(2,'0')).join(':')
     const length=duration||time
+    const canSend=permitted && !!speech?.scope && !!(speech.local || speech.host)
+    const draft=checking?{...snap,draftBusy:true}:snap
+    const settings=()=>void open('/app/settings?section=models')
+
+    useEffect(()=>{
+        setCheckError('')
+        setChecking(false)
+        return ()=>{check.current?.abort();check.current=null}
+    },[snap.pendingId,review])
+
+    async function transcribe(){
+        const key=snap.pendingId
+        if(!canSend || !key || check.current || !speech)return
+        const controller=new AbortController()
+        check.current=controller
+        const {signal}=controller
+        audio.current?.pause()
+        setChecking(true)
+        setCheckError('')
+        try{
+            const [privacy,config]=await Promise.all([
+                request<Privacy>('/settings/privacy',token,{signal}),
+                v2<SpeechConfig>(token,'/asr/config',{signal})
+            ])
+            if(signal.aborted)return
+            if(!privacy.accepted || !config.enabled || !config.available || config.scope!==speech.scope ||
+                config.local!==speech.local || config.host!==speech.host || config.model!==speech.model){
+                setPermitted(false)
+                refresh(n=>n+1)
+                setCheckError('Настройки изменились · Проверьте способ расшифровки')
+                return
+            }
+            void recorder.retryPending(key)
+        }catch{
+            if(!signal.aborted)setCheckError('Не удалось проверить разрешения · Попробуйте ещё раз')
+        }finally{
+            if(!signal.aborted){check.current=null;setChecking(false)}
+        }
+    }
 
     useEffect(()=>{
         if(chat==='open'){
@@ -114,15 +179,27 @@ export default function Mini({token,name,expand}:{token:string;name?:string|null
         try { await recorder.start(device||undefined,permitted) }
         finally {setStarting(false)}
     }
+    function play(at?:number){
+        const player=audio.current
+        if(!player)return
+        if(at!==undefined)player.currentTime=at
+        void player.play().catch(error=>{
+            if(error.name!=='AbortError' && audio.current===player)void open('/app/record')
+        })
+    }
     const buttons = live ? <>
         <button onClick={()=>state==='recording'?recorder.pause():recorder.resume()}>
             {state==='recording'?<><Pause size={15}/>Пауза</>:<><Play size={15}/>Продолжить</>}
         </button>
+        <button className="mini-mark" aria-label="Отметить момент" title="Отметить момент"
+            disabled={state==='paused'} onClick={()=>recorder.addMark()}>
+            <Bookmark size={17} fill={marked?'currentColor':'none'}/>
+        </button>
         <button className="solid" onClick={()=>recorder.stop()}><Square size={13} fill="currentColor"/>Завершить</button>
     </> : idle ?
-        <button className="solid" disabled={starting} onClick={()=>void start()}><Mic size={17}/>{starting?'Подключение…':'Начать запись'}</button>
+        <button className="solid" disabled={starting||snap.draftBusy} onClick={()=>void start()}><Mic size={17}/>{starting?'Подключение…':'Начать запись'}</button>
         : <button className="solid" disabled={state==='uploading'} onClick={()=>void open('/app/record')}>
-            Сохранение…
+            {snap.progress===100?'Ждём подтверждения':`${speech?.local?'Сохраняем на устройстве':'Передаём запись'} · ${snap.progress??0}%`}
         </button>
 
     return <><main ref={panel} className="ol-mini" hidden={chat==='open'} data-state={state} aria-label="Mini OpenLife">
@@ -140,7 +217,7 @@ export default function Mini({token,name,expand}:{token:string;name?:string|null
                 <option value="">Основной микрофон</option>
                 {devices.map((d,i)=><option key={d.deviceId} value={d.deviceId}>{d.label||`Микрофон ${i+1}`}</option>)}
             </select><ChevronDown size={14}/></label>
-            : <span>{state==='paused'?'На паузе':live?snap.systemAudio?'Микрофон + системный звук':'Запись идёт':'Сохранение'}</span>}
+            : <span aria-live="polite">{marked?`Отметка · ${fmtClock(lastMark.at)}`:state==='paused'?'На паузе':live?snap.systemAudio?'Микрофон + системный звук':'Запись идёт':'Сохранение'}</span>}
         </div>
         {review && <div className="mini-review">
             <div><strong>{snap.interrupted?'Запись прервалась':'Запись готова'}</strong><small>{fmtBytes(snap.pendingSize)}</small></div>
@@ -149,24 +226,41 @@ export default function Mini({token,name,expand}:{token:string;name?:string|null
             }} onTimeUpdate={({currentTarget:p})=>setPosition(p.currentTime)}
                 onPlay={()=>setPlaying(true)} onPause={()=>setPlaying(false)}/>
             <div>
-                <button aria-label={playing?'Пауза':'Прослушать запись'} onClick={()=>{
-                    const player=audio.current!
-                    if(playing)player.pause()
-                    else void player.play().catch(()=>void open('/app/record'))
-                }}>{playing?<Pause size={15} fill="currentColor"/>:<Play size={15} fill="currentColor"/>}</button>
+                <button aria-label={playing?'Пауза':'Прослушать запись'} onClick={()=>playing?audio.current?.pause():play()}>
+                    {playing?<Pause size={15} fill="currentColor"/>:<Play size={15} fill="currentColor"/>}
+                </button>
                 <input type="range" min={0} max={length||1} step={0.1} value={position} disabled={!length}
                     aria-label="Позиция воспроизведения" onChange={e=>{audio.current!.currentTime=e.target.valueAsNumber}}/>
-                {length>0 && <output>{fmtClock(Math.ceil(Math.max(0,length-position)))}</output>}
+                {length>0 && <output>{position>0?`${fmtClock(position)} / `:''}{fmtClock(Math.ceil(length))}</output>}
             </div>
+            {snap.marks.length>0 && <ul className="mini-marks" aria-label="Отметки">
+                {snap.marks.map((mark,i)=><li key={i}>
+                    <button onClick={()=>play(mark.at)} title={mark.label || 'Важный момент'}>
+                        <Bookmark size={14}/><time>{fmtClock(mark.at)}</time>
+                        <span>{mark.label || 'Важный момент'}</span>
+                    </button>
+                </li>)}
+            </ul>}
         </div>}
         {idle && <SystemAudio enabled={snap.systemAudio} disabled={starting}/>}
+        {review && canSend && <button className="mini-method" disabled={checking} onClick={settings}>
+            {speech.model||'Распознавание'} · {speech.local?'Аудио остаётся на компьютере':`Аудио на ${speech.host}`}
+        </button>}
+        <div hidden={!idle && !review}><ProcessingPrefs key={revision} token={token} onReady={setPermitted}
+            onConfig={setSpeech} onSettings={settings}/></div>
         <div className="mini-controls">{review?<>
-            <button className="solid" disabled={deleting} onClick={()=>void open('/app/record')}>Открыть запись</button>
-            <DiscardRecording snap={snap} audio={audio} deleting={deleting} setDeleting={setDeleting}/>
+            {canSend?<button className="solid" disabled={deleting||snap.draftBusy||checking} onClick={()=>void transcribe()}>
+                {checking?'Проверяем…':snap.uncertain?'Повторить отправку':'Расшифровать'}
+            </button>:<button className="solid" disabled={deleting||snap.draftBusy} onClick={()=>void open('/app/record')}>Открыть запись</button>}
+            <DiscardRecording snap={draft} audio={audio} deleting={deleting} setDeleting={setDeleting}/>
         </>:buttons}</div>
-        {snap.error && <p role="alert">{snap.error}</p>}
-        <div hidden={!idle}><ProcessingPrefs token={token} onReady={setPermitted}/></div>
-        {(failed || !!recent?.length) && <section>
+        {review && <div className="mini-later"><KeepDraft snap={draft}/>
+            {canSend && <button disabled={deleting||snap.draftBusy||checking} onClick={()=>void open('/app/record')}>Открыть запись</button>}
+        </div>}
+        {(checkError||snap.error) && <p role="alert">{checkError||snap.error}</p>}
+        {idle && snap.miniResult && <MiniResult key={snap.miniResult} id={snap.miniResult} token={token} open={open}/>}
+        <LocalDrafts snap={snap}/>
+        {idle && !snap.drafts.length && !snap.miniResult && (failed || !!recent?.length) && <section>
             <h2>Последние разговоры</h2>
             {failed ? <p>Не удалось загрузить разговоры</p> :
                 recent?.map(row=><button key={row.id} onClick={()=>void open(`/app/conversations/${row.id}`)}>
@@ -174,7 +268,7 @@ export default function Mini({token,name,expand}:{token:string;name?:string|null
                     <small>{row.duration_seconds!=null?fmtClock(row.duration_seconds):'…'}</small>
                 </button>)}
         </section>}
-        <button ref={trigger} className="mini-question" onClick={()=>setChat('open')}>Спросить OpenLife<ArrowRight size={16}/></button>
+        <button hidden={review && !permitted} ref={trigger} className="mini-question" onClick={()=>setChat('open')}>Спросить OpenLife<ArrowRight size={16}/></button>
         <button className="mini-expand" onClick={()=>void open()}><AppWindow size={15}/>Открыть приложение</button>
     </main>
     {chat!=='unopened' && <main ref={assistant} className="mini-assistant" hidden={chat==='hidden'}

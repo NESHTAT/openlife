@@ -10,6 +10,8 @@ import {navigate} from '../../router'
 import {Icon, type IconName} from '../../icons'
 import {ProcessingTimeline} from '../../motion/processing'
 import {initialMeetingTab, MeetingTabs} from './MeetingTabs'
+import {MeetingDeletion,type DeletionKind} from './MeetingDeletion'
+import {recorder} from '../../recorder'
 import {usePlaybackSource} from './usePlaybackSource'
 import {TASK_STATUS} from './taskStatus'
 import {AudioTimeline} from '../../AudioTimeline'
@@ -141,6 +143,7 @@ export function ConversationDetail({token, id}: { token: string; id: string }) {
     const [title, setTitle] = useState(''), [renaming, setRenaming] = useState(false)
     const [savedTitle, setSavedTitle] = useState<string>()
     const [showTools, setShowTools] = useState(false)
+    const [deletion,setDeletion]=useState<{kind:DeletionKind;version:number}>()
     const [bookmarked, setBookmarked] = useState(false)
     const [info, setInfo] = useState<ConvInfo>()
     const [tab, setTab] = useState(initialMeetingTab)
@@ -169,7 +172,7 @@ export function ConversationDetail({token, id}: { token: string; id: string }) {
     const a = activity.snapshot
     const ready = a?.record.status === 'ready'
     // The conversation endpoint requires a transcript, which does not exist while processing.
-    const loadConversation = ready || (!a && activity.connection !== 'connecting')
+    const loadConversation = !transcriptDeleted && (ready || (!a && activity.connection !== 'connecting'))
 
     useEffect(() => {
         const c = new AbortController()
@@ -232,8 +235,7 @@ export function ConversationDetail({token, id}: { token: string; id: string }) {
         setOpErr('')
         try {
             await v2(token, `/meetings/${id}/changes`, json('POST', {version: ws.version, op, data}))
-            setNotice(op === 'speaker_review' ? 'Проверка спикеров сохранена' : op === 'delete_protocol' ? 'Протокол удалён'
-                : op === 'delete_transcript' ? 'Расшифровка и протокол удалены' : '')
+            setNotice(op === 'speaker_review' ? 'Проверка спикеров сохранена' : '')
             reloadWs()
         } catch (e) {
             setOpErr(errText(e) || 'Не удалось сохранить изменения')
@@ -346,15 +348,31 @@ export function ConversationDetail({token, id}: { token: string; id: string }) {
             .finally(() => setExporting(false))
     }
 
-    async function remove() {
-        if (!ws || !ws.archived) return
-        if (!confirm('Удалить запись, расшифровку и протокол без возможности восстановления?')) return
-        try {
-            await request(`/recordings/${id}`, token, {method: 'DELETE'})
-            navigate('/app/conversations')
-        } catch {
-            setOpErr('Не удалось удалить запись')
+    function askDeletion(kind:DeletionKind){
+        if(!ws)return
+        audioRef.current?.pause()
+        setOpErr('')
+        setNotice('')
+        setDeletion({kind,version:ws.version})
+    }
+
+    function deleted(version:number){
+        if(!ws || !deletion)return
+        setDeletion(undefined)
+        const {kind}=deletion
+        if(kind!=='delete_protocol' && recorder.snapshot.miniResult===id)recorder.dismissResult()
+        if(kind==='meeting'){
+            navigate('/app/conversations',true)
+            toast('Встреча удалена',{kind:'success'})
+            return
         }
+        setWs({...ws,version,protocol:{status:'deleted'},protocol_actions:[],
+            ...(kind==='delete_transcript'?{info:{...ws.info,transcript_deleted:true},
+                rows:[],tasks:[],analysis:[],comments:[],turns:[]}:{}),
+        })
+        setNotice(OP_LABEL[kind])
+        setShowTools(false)
+        reloadWs()
     }
 
     const tabCount = (ws?.tasks.length ?? 0) + (ws?.analysis.length ?? 0) + marks.length + (ws?.comments.length ?? 0)
@@ -365,6 +383,9 @@ export function ConversationDetail({token, id}: { token: string; id: string }) {
     if (!a && !info && !err) return <PageSkeleton path={`/app/conversations/${id}`}/>
     return (
         <div className="conversation-ui">
+            {deletion && ws && deletion.version===ws.version && ready && <MeetingDeletion kind={deletion.kind} title={displayTitle} id={id} token={token}
+                version={deletion.version} cancel={()=>setDeletion(undefined)} deleted={deleted}
+                stale={()=>{setDeletion(undefined);setOpErr('Встреча изменилась · Проверьте данные перед удалением');reloadWs()}}/>}
             <audio ref={audioRef} src={playback.url || undefined} preload={showPlayer || initialTime.current > 0 ? 'metadata' : 'none'}
                    onError={playback.reportError} style={{display: 'none'}}
                    onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
@@ -436,17 +457,11 @@ export function ConversationDetail({token, id}: { token: string; id: string }) {
                     <button onClick={() => {setTitle(displayTitle); setRenaming(true)}}><Icon name="edit" size={16}/> Переименовать</button>
                     {ready && ws && <><button onClick={() => void save('archive', {archived: !ws.archived})} disabled={busy !== ''}>
                         <Icon name="archive" size={16}/> {ws.archived ? 'Вернуть из архива' : 'В архив'}
-                    </button>{ws.archived && <button onClick={() => void remove()}>Удалить</button>}</>}
-                    {ready && ws && !protocolDeleted && !transcriptDeleted && <button disabled={busy !== ''} onClick={() => {
-                        if (confirm('Удалить протокол и все его редакции? Аудио, расшифровка и задачи останутся — отменить удаление нельзя')) {
-                            void save('delete_protocol', {})
-                        }
-                    }}>Удалить протокол</button>}
-                    {ready && ws && !transcriptDeleted && <button disabled={busy !== ''} onClick={() => {
-                        if (confirm('Удалить расшифровку, протокол, их редакции и связанные задачи? Аудиозапись останется — отменить удаление нельзя')) {
-                            void save('delete_transcript', {})
-                        }
-                    }}>Удалить расшифровку и протокол</button>}
+                    </button>{ws.archived && <button disabled={!!busy} onClick={()=>askDeletion('meeting')}>Удалить встречу</button>}</>}
+                    {ready && ws && !protocolDeleted && !transcriptDeleted && <button disabled={!!busy}
+                        onClick={()=>askDeletion('delete_protocol')}>Удалить протокол</button>}
+                    {ready && ws && !transcriptDeleted && <button disabled={!!busy}
+                        onClick={()=>askDeletion('delete_transcript')}>Удалить расшифровку и протокол</button>}
                     </div></fieldset>
                     {ready && ws && !transcriptDeleted && (
                         <fieldset><legend>Скачать файл</legend><div className="conv-tools">
@@ -484,11 +499,11 @@ export function ConversationDetail({token, id}: { token: string; id: string }) {
             {notice && !opErr && <p role="status" className="muted" style={{margin: '1rem 0 0'}}>{notice}</p>}
             {ready && wsErr && <p className="muted" style={{margin: '1rem 0 0'}}>{wsErr}</p>}
 
-            {err && <ErrorState title={err} onRetry={() => refresh(n => n + 1)} style={{marginTop: '1rem'}}/>}
+            {err && !transcriptDeleted && <ErrorState title={err} onRetry={() => refresh(n => n + 1)} style={{marginTop: '1rem'}}/>}
 
             {/* While info is in flight after a successful run the completed
           timeline stays visible — a brief «Результат готов» moment. */}
-            {a && (a.record.status !== 'ready' || !info) && (
+            {a && !transcriptDeleted && (a.record.status !== 'ready' || !info) && (
                 <div className="card" style={{marginTop: '1.4rem'}}>
                     <ProcessingTimeline
                         activity={a}

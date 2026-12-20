@@ -9,6 +9,11 @@ extern "C" {
     fn ol_anchor_mini(handle: *mut std::ffi::c_void);
     fn ol_menu_install(icon: *const u8, size: usize, action: extern "C" fn(i32) -> i32);
     fn ol_menu_update(state: i32, status: *const std::ffi::c_char, title: *const std::ffi::c_char);
+    fn ol_panel_update(data: *const u8, size: usize);
+}
+
+pub fn panel(window: &WebviewWindow, data: String) -> tauri::Result<()> {
+    window.run_on_main_thread(move || unsafe { ol_panel_update(data.as_ptr(), data.len()) })
 }
 
 fn with_window(
@@ -57,6 +62,20 @@ extern "C" fn action(tag: i32) -> i32 {
             }
         }
         8 => app.exit(0),
+        12 | 13 => {
+            if let Some(window) = app.get_webview_window("main") {
+                let recent = tag == 13;
+                let _ = window.eval(format!(
+                    "window.dispatchEvent(new CustomEvent('openlife:panel',{{detail:{recent}}}))"
+                ));
+            }
+        }
+        14 => super::show(app, "conversations"),
+        15 => super::show(app, "favorites"),
+        16 => super::show(app, "day"),
+        17 => super::show(app, "tasks"),
+        18 => super::show(app, "ask"),
+        20..=22 => super::show(app, &format!("recent{}", tag - 20)),
         9..=11 => {
             let launch = app.autolaunch();
             let result = match tag {
