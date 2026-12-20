@@ -19,15 +19,20 @@ export function Schedule({items,remove}:{items:Appointment[];remove?:(id:string)
         <div>{e.title}{e.link && <a href={`/app/${e.link.kind}?key=${e.link.id}`}>Подготовиться · {e.link.name}</a>}</div>
         {remove && <button aria-label={`Удалить встречу ${e.title}`} onClick={()=>remove(e.id)}><X size={15}/></button>}
     </div>
-        {!!e.brief?.length && <details className="meeting-brief" open={selected?selected===e.id:index===0}>
+        <MeetingBrief event={e} open={selected?selected===e.id:index===0}/>
+    </div>)}</>
+}
+
+export function MeetingBrief({event:e,open=false}:{event:Appointment;open?:boolean}){
+    if (!e.brief?.length) return null
+    return <details className="meeting-brief" open={open}>
             <summary>К встрече · {e.brief.length}</summary>
             {e.brief.map((p,i)=><a key={i} href={p.recording_id
                 ? `/app/conversations/${p.recording_id}?tab=transcript&t=${p.start}`:'/app/settings/memory'}>
                 <small>{labels[p.kind]}{p.assignee && ` · ${p.assignee}`}{p.start!=null && ` · ${fmtClock(p.start)}`}</small>
                 {p.text}
             </a>)}
-        </details>}
-    </div>)}</>
+        </details>
 }
 
 export function Agenda({token,connection}:{token:string;connection?:string}){

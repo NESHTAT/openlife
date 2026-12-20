@@ -167,6 +167,25 @@ def test_briefing_local_day_and_priorities(monkeypatch):
     assert [row["title"] for row in summary["appointments"]] == ["60"]
     other_plan = client.get(plan, headers=stranger).json()
     assert not other_plan["appointments"] and not other_plan["reminders"]
+    # 08:30 in Moscow. The late event falls on the next local day.
+    clock = instant + timedelta(hours=6)
+    monkeypatch.setattr(api_product, "now", lambda: clock)
+    with Session(engine()) as db, db.begin():
+        db.add(CalendarEvent(user_id=uid, title="Планёрка", starts=clock + timedelta(minutes=5)))
+    home = client.get(path, headers=auth).json()
+    assert home["morning"]["event"]["title"] == "Планёрка"
+    assert [row["start"] for row in home["morning"]["tasks"]] == [5, 4, 2]
+    assert [row["start"] for row in home["reminders"]] == [3]
+    assert client.get(path, headers=stranger).json()["morning"] == {
+        "event": None,
+        "tasks": [],
+        "promises": [],
+    }
+    clock += timedelta(minutes=6)
+    assert client.get(path, headers=auth).json()["morning"]["event"] is None
+    clock += timedelta(hours=4)
+    assert client.get(path, headers=auth).json()["morning"] is None
+    monkeypatch.setattr(api_product, "now", lambda: instant)
     url = "/api/v2/reminders"
     tz = "?tz=Europe/Moscow"
     items = client.get(url + tz, headers=auth).json()
@@ -193,7 +212,7 @@ def test_reminders_only_include_current_owner_confirmed_promises_and_active_goal
     auth, _ = account(client)
     consent(client, auth)
     uid = UUID(client.get("/api/v1/settings/profile", headers=auth).json()["id"])
-    stamp = now()
+    stamp = now().replace(hour=9)
     monkeypatch.setattr(api_product, "now", lambda: stamp)
     rid = uuid4()
     with Session(engine()) as db, db.begin():
@@ -246,6 +265,9 @@ def test_reminders_only_include_current_owner_confirmed_promises_and_active_goal
     url = "/api/v2/reminders"
     items = client.get(url, headers=auth).json()
     assert [(r["kind"], r["text"]) for r in items] == [("promise", "Я отправлю документ 0"), ("goal", "7")]
+    home = "/api/v2/briefing?tz=UTC"
+    promises = client.get(home, headers=auth).json()["morning"]["promises"]
+    assert [item["text"] for item in promises] == ["Я отправлю документ 0"]
     assert (
         client.post(
             url + "/snooze", headers=auth, json={"kind": "goal", "id": items[1]["id"], "days": 7}
@@ -254,6 +276,7 @@ def test_reminders_only_include_current_owner_confirmed_promises_and_active_goal
     )
     consent(client, auth, False)
     assert client.get(url, headers=auth).json() == []
+    assert client.get(home, headers=auth).json()["morning"] is None
 
 
 def test_day_current_sources_without_memory(monkeypatch):

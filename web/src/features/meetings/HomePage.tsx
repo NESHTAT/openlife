@@ -6,7 +6,7 @@ import {navigate} from '../../router'
 import {ArrowRight, AudioLines, Timer} from 'lucide-react'
 import {ConversationList} from './ConversationList'
 import {BriefingSkeleton, StatsSkeleton} from '../../motion/Skeleton'
-import {greeting, Recap, Reminders, Review, useBriefing} from './Briefing'
+import {greeting, Morning, Recap, Reminders, Review, useBriefing} from './Briefing'
 import {fmtDurH} from './ConversationCard'
 import './home.css'
 
@@ -150,7 +150,8 @@ export function HomePage({token, onFiles, name}: {
 
     return <>
         <div className="page-intro dash-intro">
-            <h1>{brief && (brief.conversations || brief.reminders.length || stats?.count)
+            <h1>{brief && (brief.conversations || brief.reminders.length || brief.morning?.event ||
+                brief.morning?.tasks.length || brief.morning?.promises.length || stats?.count)
                 ? greeting(brief.hour,name) : 'Мои разговоры'}</h1>
             {!!brief?.conversations && <Recap data={brief}/>}
             <p className="muted">{stats === undefined ? <StatsSkeleton/> : stats?.count ? <>Записей за последние 30 дней: {stats.count}
@@ -176,6 +177,7 @@ export function HomePage({token, onFiles, name}: {
             </div>
             <PixelWave/>
         </section>
+        {brief && <Morning data={brief}/>}
         {brief === undefined ? <BriefingSkeleton/> : !!brief?.reminders.length && <Reminders data={brief}/>}
         {brief && <Review data={brief}/>}
         <section className="home-recent" aria-labelledby="recent-heading">

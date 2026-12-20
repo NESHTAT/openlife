@@ -507,9 +507,22 @@ def briefing(user: Owner, session: DB, tz: str = "UTC"):
         .where(Recording.status == "ready")
         .with_only_columns(func.count())
     )
-    pending = commitments(user, session, until=local - timedelta(days=3), limit=3)["items"]
-    personal = notes(session, user, active=True) if can_process(session, user) else []
+    allowed = can_process(session, user)
+    personal = notes(session, user, active=True) if allowed else []
+    morning = None
+    if allowed and 5 <= local.hour < 12:
+        plan = daily_plan(user, session, local, tz)
+        tasks = plan["reminders"][:3]
+        sources = {task["segment_id"] for task in tasks}
+        promises = [item for item in plan["pending"] if item["segment_id"] not in sources][:2]
+        morning = {"event": next(iter(plan["appointments"]), None), "tasks": tasks, "promises": promises}
+        sources.update(item["segment_id"] for item in promises)
+        rows = [row for row in rows if row.segment_id not in sources]
+        pending = []
+    else:
+        pending = commitments(user, session, until=local - timedelta(days=3), limit=3)["items"]
     return {
+        "morning": morning,
         "appointments": upcoming(session, user, 3, personal),
         "goals": [item["text"] for item in personal if item["kind"] == "goal"][:3],
         "weekly": {"end": sunday, "count": weekly},
@@ -544,6 +557,7 @@ def priority_tasks(session, user, today, *, plan=False):
         session.execute(
             select(
                 Task.id,
+                Task.segment_id,
                 Task.description,
                 Task.assignee,
                 Task.deadline,
@@ -562,6 +576,7 @@ def priority_tasks(session, user, today, *, plan=False):
                 Meeting.user_id == user,
                 Recording.user_id == user,
                 Meeting.archived.is_(False),
+                Meeting.info["transcript_deleted"].astext.is_distinct_from("true"),
                 Recording.status == "ready",
                 Task.status.in_(("accepted", "in_progress")),
                 relevant,
@@ -579,6 +594,10 @@ def today_plan(user: Owner, session: DB, tz: str = "UTC"):
     local = local_time(tz)
     if not can_process(session, user):
         return {"processing_required": True}
+    return daily_plan(user, session, local, tz)
+
+
+def daily_plan(user, session, local, tz):
     today = local.date()
     _, stop = tz_bounds(today, tz)
     tasks = priority_tasks(session, user, today, plan=True)

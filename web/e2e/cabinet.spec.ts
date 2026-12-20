@@ -32,8 +32,13 @@ async function fixture(page: Page, meetingTitle:string|null=record.title) {
     '/v2/stats/conversations': {count:125, audio_seconds: 98520},
     '/v2/briefing': {
       hour:9,day:'2026-03-09',today:'2026-03-10',tomorrow:'2026-03-11',conversations:4,decisions:2,
+      appointments:[{id:'event1',title:'Презентация выставки',starts:'2026-03-10T10:30:00'}],
+      morning:{
+        event:{id:'event1',title:'Презентация выставки',starts:'2026-03-10T10:30:00'},
+        tasks:[{id:'a',recording_id:id,title:'Планёрка',description:'Согласовать макеты афиши',deadline:'2026-03-10',start:42,priority:'high'}],
+        promises:[{segment_id:'p',recording_id:id,title:'Планёрка',text:'Пришлю список гостей',observed_at:'2026-03-06T09:00:00',start:93,status:'suggested'}],
+      },
       reminders:[
-        {id:'a',recording_id:id,title:'Планёрка',description:'Согласовать макеты афиши',deadline:'2026-03-10',start:42,priority:'high'},
         {id:'b',recording_id:id,title:'Открытие выставки',description:'Передать материалы в печать',assignee:'Анна',deadline:'2026-03-11',start:81,priority:'normal'},
       ],
     },
@@ -790,6 +795,23 @@ test('архив сохраняет фильтры при догрузке и с
   await expect(page.locator('.conv-card')).toHaveCount(0)
 })
 
+test('утренняя сводка обновляется после начала встречи и скрывается при пустом плане',async({page})=>{
+  await fixture(page)
+  await page.clock.install({time:new Date('2026-03-10T09:00:00')})
+  const event={id:'next',title:'Встреча редакции',starts:'2026-03-10T09:02:00'}
+  let first=true
+  await page.route('**/api/v2/briefing?*',async route=>{
+    const morning={event:first?event:null,tasks:[],promises:[]}
+    first=false
+    await route.fulfill({json:{hour:9,today:'2026-03-10',reminders:[],morning}})
+  })
+  await page.goto(origin+'/app')
+  const summary=page.getByRole('region',{name:'Утренняя сводка'})
+  await expect(summary.getByText('Встреча редакции')).toBeVisible()
+  await page.clock.fastForward(125000)
+  await expect(summary).toHaveCount(0)
+})
+
 for (const width of [390, 1280]) {
   test(`кабинет ${width}px: запись, архив, источник протокола и управление сессиями`, async ({page}, info) => {
     await page.setViewportSize({width, height:width < 700 ? 844 : 980})
@@ -810,6 +832,11 @@ for (const width of [390, 1280]) {
     expect(calls.filter(s => s === '/v2/conversations')).toHaveLength(1)
     await expect(page.getByText('27 ч 22 мин аудио')).toBeVisible()
     await expect(page.getByRole('heading',{name:'Доброе утро, Алексей'})).toBeVisible()
+    const morning = page.getByRole('region',{name:'Утренняя сводка'})
+    await expect(morning.getByRole('link',{name:/10:30 Презентация выставки/})).toHaveAttribute('href','/app/day?calendar=1&event=event1')
+    await expect(page.getByText('Презентация выставки',{exact:true})).toHaveCount(1)
+    await expect(morning.getByRole('link',{name:/Пришлю список гостей/})).toHaveAttribute('href',`/app/conversations/${id}?tab=transcript&t=93`)
+    await expect(morning.getByText('Передать материалы в печать')).toHaveCount(0)
     await expect(page.getByRole('link',{name:/Вчера · 4 разговора · 2 решения/})).toHaveAttribute('href','/app/day?date=2026-03-09&view=digest')
     await expect(page.getByRole('link',{name:/Сегодня Согласовать макеты афиши/})).toHaveAttribute('href',`/app/conversations/${id}?tab=transcript&t=42`)
     await inspect('home')

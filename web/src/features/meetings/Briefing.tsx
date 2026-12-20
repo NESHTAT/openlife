@@ -1,6 +1,6 @@
 import {useEffect, useState} from 'react'
-import {Schedule,type Appointment} from './Agenda'
-import {ArrowRight, Clock3} from 'lucide-react'
+import {MeetingBrief,Schedule,type Appointment} from './Agenda'
+import {ArrowRight, CalendarDays, Clock3, MessageCircle} from 'lucide-react'
 import {fmtClock, v2} from '../../api'
 import {details,sourceLink,type Commitments} from './commitments'
 
@@ -15,6 +15,7 @@ type Briefing = {
     weekly?:{end:string;count:number}
     appointments?:Appointment[]
     goals?:string[]
+    morning?:{event:Appointment|null;tasks:Reminder[];promises:Commitments['items']}|null
 }
 
 export function useBriefing(token:string, version:number) {
@@ -31,7 +32,14 @@ export function useBriefing(token:string, version:number) {
             const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
             void v2<Briefing>(token,`/briefing?${new URLSearchParams({tz})}`,{signal})
                 .then(value => {
-                    if (!signal.aborted) setData(Array.isArray(value?.reminders) ? value : null)
+                    if (signal.aborted) return
+                    setData(Array.isArray(value?.reminders) ? value : null)
+                    const start = value?.morning?.event?.starts
+                    const at = start && Date.parse(start)
+                    if (at && at > Date.now() && at < next.getTime()) {
+                        window.clearTimeout(timer)
+                        timer = window.setTimeout(refresh, at-Date.now()+1000)
+                    }
                 })
                 .catch(() => {if (!signal.aborted) setData(null)})
             const next = new Date()
@@ -78,12 +86,36 @@ function deadline(item:Reminder, data:Briefing) {
     return due < data.today ? `Просрочено · ${label}` : `До ${label}`
 }
 
+export function Morning({data}:{data:Briefing}) {
+    const plan = data.morning
+    if (!plan || !(plan.event || plan.tasks.length || plan.promises.length)) return null
+    const event = plan.event
+    const prepared = data.appointments?.find(item=>item.id===event?.id)
+    return <section className="home-plan" aria-labelledby="morning-title">
+        <div className="recent-heading"><h2 id="morning-title">Утренняя сводка</h2>
+            <a href="/app/day?calendar=1">Календарь <ArrowRight size={16}/></a></div>
+        {event && <a className="home-reminder" href={`/app/day?calendar=1&event=${event.id}`}>
+            <span className="reminder-date"><CalendarDays size={15}/>
+                <time dateTime={event.starts}>{new Date(event.starts).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})}</time>
+            </span>
+            <span className="reminder-body"><strong>{event.title}</strong></span>
+        </a>}
+        {prepared && <MeetingBrief event={prepared}/>}
+        <TaskRows items={plan.tasks} data={data}/>
+        {plan.promises.map(item=><a className="home-reminder" key={item.segment_id} href={sourceLink(item)}>
+            <span className="reminder-date"><MessageCircle size={15}/>Проверить обещание</span>
+            <span className="reminder-body"><strong>{item.text}</strong><small>{details(item)}</small></span>
+        </a>)}
+    </section>
+}
+
 export function Review({data}:{data:Briefing}) {
+    const appointments = data.appointments?.filter(item=>item.id!==data.morning?.event?.id)
     return <>
-        {!!data.appointments?.length && <section className="home-plan">
-            <div className="recent-heading"><h2>{data.hour<12?'Утренний план':'Ближайшие встречи'}</h2>
+        {!!appointments?.length && <section className="home-plan">
+            <div className="recent-heading"><h2>Ближайшие встречи</h2>
                 <a href="/app/day?calendar=1">Календарь <ArrowRight size={16}/></a></div>
-            <Schedule items={data.appointments}/>
+            <Schedule items={appointments}/>
         </section>}
         {!!data.goals?.length && <section className="home-plan">
             <div className="recent-heading"><h2>Мои цели</h2>
@@ -109,7 +141,12 @@ export function Reminders({data}:{data:Briefing}) {
             <h2 id="home-plan-title">В приоритете</h2>
             <a href="/app/tasks">{data.more ? 'Показать все задачи' : 'Все задачи'} <ArrowRight size={16}/></a>
         </div>
-        {data.reminders.map(item => <a key={item.id} className="home-reminder"
+        <TaskRows items={data.reminders} data={data}/>
+    </section>
+}
+
+function TaskRows({items,data}:{items:Reminder[];data:Briefing}) {
+    return items.map(item => <a key={item.id} className="home-reminder"
             href={`/app/conversations/${item.recording_id}?tab=transcript&t=${item.start}`}>
             <span className="reminder-date"><Clock3 size={15}/>{deadline(item,data)}</span>
             <span className="reminder-body">
@@ -117,6 +154,5 @@ export function Reminders({data}:{data:Briefing}) {
                 <small>{[item.priority === 'high' && item.deadline && 'Высокий приоритет', item.assignee,
                     item.title || 'Разговор', fmtClock(item.start)].filter(Boolean).join(' · ')}</small>
             </span>
-        </a>)}
-    </section>
+        </a>)
 }
