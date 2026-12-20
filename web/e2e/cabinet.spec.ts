@@ -477,6 +477,41 @@ test('карточка участника ограничивает поиск, �
   await expect(page.getByText('Выбранные разговоры')).toHaveCount(0)
 })
 
+test('обзор недели разделяет проекты и показывает ближайшие сроки со ссылками на реплики',async({page},info)=>{
+  const calls=await fixture(page)
+  const point={recording_id:id,start:42}
+  const projects=[
+    {name:'Галерея',count:3,items:[
+      {...point,kind:'next',label:'Согласовать макеты афиши',assignee:'Анна',deadline:'2026-03-19'},
+      {...point,kind:'next',label:'Подтвердить дату монтажа',assignee:'Иван',deadline:'2026-03-16',start:16},
+      {...point,kind:'next',label:'Утвердить смету',deadline:'2026-03-20',start:58},
+      {...point,kind:'change',label:'Открытие выставки перенесли на 20 марта.',start:95},
+      {...point,kind:'question',label:'Кто проведёт первую экскурсию?',start:113},
+      {...point,kind:'done',label:'Передать текст в печать',start:132},
+    ]},
+    {name:'Мастерская',count:1,items:[{...point,kind:'decision',label:'Решили открыть набор в мае.'}]},
+  ]
+  await page.route('**/api/v2/day?*',route=>route.fulfill({json:{
+    conversations:[record],stats:{audio_seconds:142,tasks_confirmed:4},digest:[],projects,
+  }}))
+  await page.goto(origin+'/app/day?date=2026-03-15&view=digest&period=week')
+  const review=page.getByRole('region',{name:'По проектам'})
+  await expect(review.getByRole('link').first()).toHaveAttribute('href',`/app/conversations/${id}?tab=transcript&t=16`)
+  await expect(review.getByRole('link').first()).toContainText('Иван · срок 16 марта')
+  await expect(review.getByText('Решили открыть набор в мае.')).toBeHidden()
+  await expect(page.getByText('В записях пока нет решений, поручений и вопросов')).toHaveCount(0)
+  for(const width of [1280,390]){
+    await page.setViewportSize({width,height:930})
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
+    if(process.env.OPENLIFE_SYNTHETIC_SCREENSHOTS==='1')await review.screenshot({path:info.outputPath(`weekly-${width}.png`),animations:'disabled'})
+  }
+  await review.getByRole('button',{name:/Показать ещё/}).click()
+  await expect(review.getByText('Утвердить смету')).toBeVisible()
+  await review.getByText('Мастерская').click()
+  await expect(review.getByText('Решили открыть набор в мае.')).toBeVisible()
+  expect(calls).not.toContain('/v2/chat')
+})
+
 test('общая тема связывает цитаты и переносит в чат черновик с периодом', async ({page}) => {
   const calls = await fixture(page)
   await page.setViewportSize({width:320,height:740})

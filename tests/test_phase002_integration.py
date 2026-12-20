@@ -303,6 +303,12 @@ def test_ask_across_confirmed_conversations(monkeypatch):
         ("decision", 2, "Решили открыть выставку в мае."),
     ]
     assert "секретная" not in str(month["threads"])
+    # In UTC+14 both conversations fall in the same week, on Monday and Tuesday.
+    week_url = "/api/v2/day?date=2026-03-03&digest=true&period=week&tz=Pacific/Kiritimati"
+    (project,) = client.get(week_url, headers=auth).json()["projects"]
+    assert project["name"] == "Галерея" and project["count"] == 2
+    assert {"change", "done", "task", "question"} <= {p["kind"] for p in project["items"]}
+    assert "секретная" not in str(project)
     assert client.get(url + "week", headers=auth).json()["threads"] == {}
     assert client.get(url + "month", headers=other).json()["threads"] == {}
     assert "секретная" not in str(month["themes"])
@@ -358,6 +364,22 @@ def test_ask_across_confirmed_conversations(monkeypatch):
     ).json()
     assert "афишу" in result["claims"][0]["text"]
     assert client.post("/api/v2/chat/dictation", headers=auth, content=b"").status_code == 403
+    # Only the second meeting remains. Two confirmed project names are ambiguous.
+    from openlife.meetings.models import Meeting
+
+    rid, sid, _ = confirmed[-2]
+    with Session(engine()) as session, session.begin():
+        session.get(TranscriptSegment, sid).text = "Обсудили проект «Мастерская»."
+    assert client.get(week_url, headers=auth).json()["projects"] == []
+    with Session(engine()) as session, session.begin():
+        meeting = session.get(Meeting, rid)
+        meeting.info = {**meeting.info, "project": "Экспозиция"}
+    (project,) = client.get(week_url, headers=auth).json()["projects"]
+    assert project["name"] == "Экспозиция" and project["count"] == 1
+    with Session(engine()) as session, session.begin():
+        meeting = session.get(Meeting, rid)
+        meeting.info = {**meeting.info, "analysis": False}
+    assert client.get(week_url, headers=auth).json()["projects"] == []
 
 
 def test_voice_consent_is_personal_and_revocable(monkeypatch):

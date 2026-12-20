@@ -7,6 +7,7 @@ import {navigate} from '../../router'
 import {fmtDurH} from './ConversationCard'
 import {TASK_STATUS} from './taskStatus'
 import {DayDigest} from './DayDigest'
+import {WeeklyProjects,type WeeklyProject} from './WeeklyProjects'
 import {Agenda} from './Agenda'
 import type {Commitments} from './commitments'
 import {DayPromises} from './DayPromises'
@@ -19,6 +20,7 @@ export type Point = {
     deadline?: string | null; assignee?: string | null
 }
 type Day = {
+    projects?:WeeklyProject[]
     plan?: Commitments
     conversations: Conversation[]
     highlights?: Point[]
@@ -134,13 +136,14 @@ function DayEntries({token,onDraft,date,today,digest,period,heading,span}: {
                     <span>Принято поручений: {feed.stats.tasks_confirmed}</span>
                     {feed.stats.tasks_suggested > 0 && <span>Предложено: {feed.stats.tasks_suggested}</span>}
                 </div>
+                {period==='week' && !!feed.projects?.length && <WeeklyProjects projects={feed.projects} conversations={feed.conversations}/>}
                 {!!feed.themes?.length && feed.threads && <ThemeThreads themes={feed.themes}
                     threads={feed.threads} conversations={feed.conversations} truncated={feed.themes_truncated}
                     ask={word => {
                         onDraft(`Что обсуждали по теме «${word}»?`)
                         navigate(`/app/ask?date=${date}&period=${period}`)
                     }}/>}
-                {digest ? <DayDigest key={`${date}-${period}`} token={token} date={date} tz={tz} items={feed.digest ?? []}
+                {digest ? (!!feed.digest?.length || !feed.projects?.length) && <DayDigest key={`${date}-${period}`} token={token} date={date} tz={tz} items={feed.digest ?? []}
                     period={period} heading={heading} span={span}
                     conversations={feed.conversations} truncated={feed.truncated} aiAllowed={feed.ai_allowed}/> : <>
                 <div className="day-filters pill-group">

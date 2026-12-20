@@ -335,6 +335,7 @@ def test_day_current_sources_without_memory(monkeypatch):
         db.add(record)
         db.flush()
         meeting = default_workspace(record)
+        meeting.info["project"] = "Галерея"
         db.add(Transcript(recording_id=rid, user_id=owner, language="ru", provider="fixture"))
         db.flush()
         for i, text in enumerate(
@@ -379,6 +380,7 @@ def test_day_current_sources_without_memory(monkeypatch):
                         segment_id=sid,
                         description=text,
                         assignee="Анна",
+                        deadline=stamp.date() + timedelta(days=6),
                         status="cancelled" if i == 5 else "accepted",
                     )
                 )
@@ -396,6 +398,15 @@ def test_day_current_sources_without_memory(monkeypatch):
     assert data["digest"][0]["assignee"] == "Анна"
     assert data["digest"][1]["quote"] == "Решили открыть выставку в мае."
     assert data["digest"][1]["local_only"]
+    weekly = local + "&period=week"
+    (project,) = client.get(weekly, headers=auth).json()["projects"]
+    assert project["name"] == "Галерея" and project["count"] == 1
+    assert {(p["kind"], p["start"]) for p in project["items"]} == {
+        ("next", 18),
+        ("decision", 0),
+        ("question", 6),
+    }
+    assert client.get(weekly, headers=other).json()["projects"] == []
     assert client.get("/api/v2/briefing?tz=Europe/Moscow", headers=auth).json()["decisions"] == 1
     from openlife import daily_focus
     from openlife.config import settings
@@ -415,11 +426,13 @@ def test_day_current_sources_without_memory(monkeypatch):
         assert not db.scalar(select(Insight.id).where(Insight.user_id == owner))
         db.get(Meeting, rid).archived = True
     assert client.get(local, headers=auth).json()["conversations"] == []
+    assert client.get(weekly, headers=auth).json()["projects"] == []
     with Session(engine()) as db, db.begin():
         meeting = db.get(Meeting, rid)
         meeting.archived = False
         meeting.info = {**meeting.info, "transcript_deleted": True}
     assert client.get(local, headers=auth).json()["digest"] == []
+    assert client.get(weekly, headers=auth).json()["projects"] == []
 
 
 def test_task_board_filters_and_workspace_version(monkeypatch):

@@ -52,6 +52,7 @@ from .models_v2 import Insight, Speaker
 from .personal import notes
 from .privacy import can_process, lock_user
 from .themes import recurring_themes
+from .weekly_projects import weekly_projects
 
 router = APIRouter(prefix="/api/v2")
 IMPORTANT_KINDS = ("decision", "agreement", "deadline", "open_question")
@@ -375,7 +376,11 @@ def day(
         if ids
         else {}
     )
-    summary = day_digest(session, user, ids, period) if digest else {}
+    summary = (
+        day_digest(session, user, ids, period, week_start=start.date() if period == "week" else None)
+        if digest
+        else {}
+    )
     if digest and not summary["truncated"]:
         task_counts = Counter(p["status"] for p in summary["digest"] if p["kind"] == "task")
     return {
@@ -407,7 +412,7 @@ def day(
     }
 
 
-def day_digest(session, user, ids, period="day"):
+def day_digest(session, user, ids, period="day", *, week_start=None):
     from .chat import allowed
 
     points = day_highlights(session, user, ids, digest=True) if ids else []
@@ -416,6 +421,7 @@ def day_digest(session, user, ids, period="day"):
         extra, partial = local_points(session, user, ids)
         points.extend(extra)
         truncated |= partial
+    projects = weekly_projects(session, user, ids, points, week_start, truncated) if week_start else None
     points = distinct_points(points)
     counts = Counter()
     items = []
@@ -426,6 +432,7 @@ def day_digest(session, user, ids, period="day"):
             items.append(point)
     return {
         "digest": items,
+        **({"projects": projects} if projects is not None else {}),
         "truncated": truncated or len(points) > len(items),
         "ai_allowed": settings().llm_mode != "off"
         and allowed(session, user)
