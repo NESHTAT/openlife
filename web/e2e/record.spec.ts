@@ -14,6 +14,7 @@ async function downloadAudio(page:Page) {
 }
 
 test('Mini и кабинет управляют одной записью без повторного доступа к микрофону', async ({page})=>{
+  const uploadedMarks:number[]=[]
   await page.addInitScript(()=>{
     localStorage.setItem('openlife.session',JSON.stringify({token:'fixture'}))
     Object.assign(window,{
@@ -32,6 +33,11 @@ test('Mini и кабинет управляют одной записью без
   })
   await page.route('**/api/**',route=>{
     const path=new URL(route.request().url()).pathname
+    if(route.request().method()==='POST' && path.endsWith('/recordings'))return route.fulfill({json:{id:'saved'}})
+    if(route.request().method()==='POST' && path.endsWith('/conversations/saved/marks')){
+      uploadedMarks.push(route.request().postDataJSON().start)
+      return route.fulfill({json:{id:String(uploadedMarks.length)}})
+    }
     if(path.endsWith('/protection/draft'))return route.fulfill({json:{protected:false}})
     const json=path.includes('/desktop/lock')?{locked:false}:path.endsWith('/settings/profile')?{id:'00000000-0000-4000-8000-000000000001',onboarding:4,name:'Тест'}:
       path.endsWith('/chat/config')?{allowed:true,models:['Qwen3'],local_ai:true}:
@@ -54,6 +60,12 @@ test('Mini и кабинет управляют одной записью без
   await expect(mini.getByText('Планёрка')).toBeVisible()
   await button('Начать запись').click()
   await expect(mini.locator('output')).not.toHaveText('00:00:00')
+  const markButton=button('Отметить момент')
+  await markButton.focus()
+  await page.keyboard.press('Enter')
+  await expect(mini.getByText(/^Отметка · /)).toBeVisible()
+  const stamp=(await mini.getByText(/^Отметка · /).innerText()).split(' · ')[1]
+  const firstTime=await mini.locator('output').innerText()
   await expect(mini.locator('.mini-expand')).toBeInViewport({ratio:1})
   if(process.env.OPENLIFE_MINI_SCREENSHOT)await page.screenshot({path:process.env.OPENLIFE_MINI_SCREENSHOT})
   await expect(page.locator('html')).toHaveAttribute('data-tray',/^recording:[1-9]/)
@@ -86,9 +98,11 @@ test('Mini и кабинет управляют одной записью без
   await expect(question).toHaveValue('А кто отвечает?')
   await expect(quote).toBeVisible()
   await button('К диктофону').click()
+  await expect(mini.locator('output')).not.toHaveText(firstTime)
   await menu('mark')
   await menu('toggle')
   await expect(mini.getByText('На паузе')).toBeVisible()
+  await expect(markButton).toBeDisabled()
   await expect(page.locator('html')).toHaveAttribute('data-tray',/^paused:/)
   await menu('mark')
   await menu('settings')
@@ -104,18 +118,31 @@ test('Mini и кабинет управляют одной записью без
   await page.setViewportSize({width:360,height:520})
   await expect(mini.getByText('Запись готова')).toBeVisible()
   await expect(mini.locator('.mini-review output')).toBeVisible()
-  await button('Прослушать запись').click()
+  const marks=mini.getByRole('list',{name:'Отметки'})
+  await expect(marks.getByRole('button')).toHaveCount(2)
+  await expect(marks.locator('time').first()).toHaveText(stamp)
+  const times=(await marks.locator('time').allTextContents()).map(text=>{
+    const [minutes,seconds]=text.split(':').map(Number)
+    return minutes*60+seconds
+  })
+  await marks.getByRole('button').first().click()
   await expect(button('Пауза')).toBeVisible()
+  await expect.poll(()=>mini.locator('audio').evaluate(audio=>audio.currentTime)).toBeGreaterThanOrEqual(1)
   await button('Удалить').click()
   await expect(page.getByRole('dialog',{name:'Удалить запись?'})).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(button('Прослушать запись')).toBeVisible()
   await mini.getByText('Запись готова').click()
-  if(process.env.OPENLIFE_REVIEW_SCREENSHOT)await mini.screenshot({path:process.env.OPENLIFE_REVIEW_SCREENSHOT})
+  await expect(mini.locator('.mini-expand')).toBeInViewport({ratio:1})
+  await page.evaluate(()=>{document.documentElement.dataset.workspace='dark'})
+  if(process.env.OPENLIFE_REVIEW_SCREENSHOT)await mini.screenshot({path:process.env.OPENLIFE_REVIEW_SCREENSHOT,animations:'disabled'})
   await button('Открыть запись').click()
-  await expect(page.locator('.rec-review-marks button')).toHaveCount(1)
+  await expect(page.locator('.rec-review-marks button')).toHaveCount(2)
   await expect(page.locator('audio[controls]')).toHaveAttribute('src',/^blob:/)
   await expect(page.locator('html')).toHaveAttribute('data-captures','1')
+  expect(uploadedMarks).toEqual([])
+  await button('Сформировать протокол').click()
+  await expect.poll(()=>uploadedMarks).toEqual(times)
 })
 
 test('Открытие Mini из трея не теряется во время проверки блокировки',async({page})=>{
@@ -410,6 +437,12 @@ test('при потере микрофона Mini останавливает т�
   await button('Начать запись').click()
   const clock=page.locator('.ol-mini output')
   await expect(clock).not.toHaveText('00:00:00')
+  await button('Отметить момент').evaluate(el=>{
+    (el as HTMLButtonElement).click()
+    window.dispatchEvent(new CustomEvent('openlife:desktop',{detail:'mark'}))
+  })
+  await expect(page.getByText(/^Отметка · /)).toBeVisible()
+  const stamp=(await page.getByText(/^Отметка · /).innerText()).split(' · ')[1]
   await page.evaluate(()=>window.dispatchEvent(new Event('disconnect-mic')))
   await expect(page.locator('.ol-mini')).toContainText('Запись прервалась')
   const stopped=await clock.innerText()
@@ -425,6 +458,7 @@ test('при потере микрофона Mini останавливает т�
   }))).toBe(true)
   await page.reload()
   await expect(page.locator('.rec-action')).toContainText('Запись прервалась')
+  await expect(page.locator('.rec-review-marks time')).toHaveText([stamp])
   await expect(page.locator('audio[controls]')).toHaveAttribute('src',/^blob:/)
   const duration=await page.evaluate(async bytes=>{
     const ctx=new AudioContext()

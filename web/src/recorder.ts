@@ -389,7 +389,14 @@ class Recorder {
   }
 
   addMark(label = '') {
-    this.set({ marks: [...this.snapshot.marks, { at: Math.floor(this.elapsed()), label }] })
+    if (this.snapshot.state !== 'recording' || this.timer === null) return
+    const at = Math.floor(this.elapsed())
+    const marks = [...this.snapshot.marks]
+    const existing = marks.findIndex(mark => mark.at === at)
+    if (existing < 0) marks.push({at,label})
+    else if (label && !marks[existing].label) marks[existing] = {at,label}
+    else return
+    this.set({marks,seconds:at})
     void this.persistChunks()
   }
 

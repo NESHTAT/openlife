@@ -36,7 +36,7 @@ if (location.pathname === '/register' && document.querySelector('[name=username]
         window.probing = 'review'
         document.title = 'OpenLife probe: opening Mini'
         openMini.click()
-    } else if (window.probing === 'review' && remove && innerHeight < 520 &&
+    } else if (window.probing === 'review' && remove && mini.querySelector('.mini-marks time')?.textContent === '0:00' && innerHeight < 520 &&
         Math.abs(mini.offsetHeight - innerHeight) <= 1 && mini.offsetWidth === innerWidth) {
         window.probing = 'deleting'
         document.title = `OpenLife probe: deleting draft in Mini ${innerWidth}x${innerHeight}`
