@@ -4,23 +4,12 @@ typedef int (*OLAction)(int);
 
 @interface OLStatusMenu : NSObject <NSMenuDelegate>
 @property(nonatomic, strong) NSStatusItem *item;
-@property(nonatomic, strong) NSTextField *status;
-@property(nonatomic, strong) NSImageView *wave;
-@property(nonatomic, strong) NSSwitch *launch;
-@property(nonatomic, strong) NSTextField *launchLabel;
+@property(nonatomic, strong) NSMenuItem *launch;
 @property(nonatomic) OLAction action;
 @property(nonatomic) int mode;
 @end
 
 static OLStatusMenu *controller;
-
-static NSTextField *label(NSString *text, NSRect bounds, NSFont *font, NSColor *color) {
-    NSTextField *field = [NSTextField labelWithString:text];
-    field.frame = bounds;
-    field.font = font;
-    field.textColor = color;
-    return field;
-}
 
 static NSImage *symbol(NSString *name) {
     if (@available(macOS 11.0, *)) {
@@ -51,16 +40,16 @@ static NSImage *symbol(NSString *name) {
     int enabled = self.action(9);
     self.launch.enabled = enabled >= 0;
     self.launch.state = enabled == 1 ? NSControlStateValueOn : NSControlStateValueOff;
-    self.launchLabel.stringValue = enabled < 0 ? @"Автозапуск недоступен" : @"Запускать при входе";
+    self.launch.title = enabled < 0 ? @"Автозапуск недоступен" : @"Запускать при входе";
 }
 
-- (void)toggleLaunch:(NSSwitch *)sender {
-    BOOL enabled = sender.state == NSControlStateValueOn;
-    if (self.action(enabled ? 10 : 11) != enabled) {
-        sender.state = enabled ? NSControlStateValueOff : NSControlStateValueOn;
-        self.launchLabel.stringValue = @"Ошибка автозапуска";
+- (void)toggleLaunch:(NSMenuItem *)sender {
+    BOOL enable = sender.state != NSControlStateValueOn;
+    if (self.action(enable ? 10 : 11) != enable) {
         NSBeep();
+        return;
     }
+    sender.state = enable ? NSControlStateValueOn : NSControlStateValueOff;
 }
 
 - (void)install:(NSImage *)image {
@@ -73,58 +62,35 @@ static NSImage *symbol(NSString *name) {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"OpenLife"];
     menu.autoenablesItems = NO;
     menu.delegate = self;
-    menu.minimumWidth = 272;
     self.item.menu = menu;
 
-    NSView *header = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 272, 54)];
-    self.wave = [[NSImageView alloc] initWithFrame:NSMakeRect(15, 11, 32, 32)];
-    self.wave.image = image;
-    self.wave.imageScaling = NSImageScaleProportionallyUpOrDown;
-    [header addSubview:self.wave];
-    [header addSubview:label(@"OpenLife", NSMakeRect(57, 26, 200, 19),
-                             [NSFont boldSystemFontOfSize:14], NSColor.labelColor)];
-    self.status = label(@"Готов к записи", NSMakeRect(57, 8, 205, 17),
-                        [NSFont systemFontOfSize:12], NSColor.secondaryLabelColor);
-    [header addSubview:self.status];
-    NSMenuItem *heading = [NSMenuItem new];
-    heading.view = header;
-    [menu addItem:heading];
+    [self add:@"Открыть OpenLife" icon:@"rectangle.split.2x1" tag:2];
+    [self add:@"Mini OpenLife" icon:@"pip" tag:1];
+    [menu itemWithTag:1].keyEquivalent = @" ";
+    [menu itemWithTag:1].keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
     [menu addItem:NSMenuItem.separatorItem];
     [self add:@"Открыть диктофон" icon:@"mic" tag:3];
     [self add:@"Приостановить запись" icon:@"pause.circle" tag:6];
     [self add:@"Добавить метку" icon:@"bookmark" tag:7];
     [self add:@"Завершить запись" icon:@"stop.circle" tag:5];
     [menu addItem:NSMenuItem.separatorItem];
-    [self add:@"Mini OpenLife" icon:@"pip" tag:1];
-    [self add:@"Открыть OpenLife" icon:@"rectangle.split.2x1" tag:2];
-    [menu addItem:NSMenuItem.separatorItem];
-    NSView *preferences = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 272, 34)];
-    self.launchLabel = label(@"Запускать при входе", NSMakeRect(16, 8, 192, 18),
-                             [NSFont menuFontOfSize:0], NSColor.labelColor);
-    [preferences addSubview:self.launchLabel];
-    self.launch = [[NSSwitch alloc] initWithFrame:NSMakeRect(216, 6, 40, 22)];
-    self.launch.autoresizingMask = NSViewMinXMargin;
-    self.launch.target = self;
-    self.launch.action = @selector(toggleLaunch:);
-    self.launch.accessibilityLabel = @"Запускать OpenLife при входе";
-    [preferences addSubview:self.launch];
-    NSMenuItem *option = [NSMenuItem new];
-    option.view = preferences;
-    [menu addItem:option];
     [self add:@"Настройки…" icon:@"gearshape" tag:4];
+    [menu itemWithTag:4].keyEquivalent = @",";
+    [self add:@"Запускать при входе" icon:@"arrow.right.to.line" tag:9];
+    self.launch = [menu itemWithTag:9];
+    self.launch.action = @selector(toggleLaunch:);
     [menu addItem:NSMenuItem.separatorItem];
     [self add:@"Завершить OpenLife" icon:@"power" tag:8];
+    [menu itemWithTag:8].keyEquivalent = @"q";
 }
 @end
 
 void ol_menu_update(int mode, const char *status, const char *title) {
     NSMenu *menu = controller.item.menu;
-    controller.status.stringValue = [NSString stringWithUTF8String:status];
     controller.item.button.title = [NSString stringWithUTF8String:title];
-    controller.item.button.toolTip = [@"OpenLife · " stringByAppendingString:controller.status.stringValue];
+    controller.item.button.toolTip = [@"OpenLife · " stringByAppendingString:[NSString stringWithUTF8String:status]];
     if (controller.mode == mode) return;
     controller.mode = mode;
-    controller.wave.contentTintColor = mode == 1 ? NSColor.systemRedColor : NSColor.labelColor;
     BOOL active = mode == 1 || mode == 2;
     [menu itemWithTag:3].hidden = active;
     [menu itemWithTag:3].title = mode == 3 ? @"Открыть запись" : @"Открыть диктофон";
