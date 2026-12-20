@@ -97,20 +97,20 @@ def previous_server(work):
     assets = {
         "darwin": (
             "OpenLife-macOS-arm64.dmg",
-            "a4ccdfc7c4c3e5e85dc07386095f9700b877ecafb2fe6e4491dd75b853fbd2bf",
+            "c1d8a1e4823c77070c22a3808677048e31dace4474e53ae4f019075dbbc13ca3",
         ),
         "win32": (
             "OpenLife-Windows-x64.exe",
-            "0d1dbbd6bc980c6054819bd95be70b3737057e9db6f1fa764dc11f65b0608a07",
+            "255c44391488566b6f211f9ea53ca7075176f85292cf7c39735216d54d70b919",
         ),
         "linux": (
             "OpenLife-Linux-x64.AppImage",
-            "538bda953d574b4ed0bbc325e9436344ceb8014ad550fde7dca8f5ec42b216cb",
+            "ed730fc14b2d6748f5cc539094bf577515cb0917c0b648ab425ff3f88eba52ac",
         ),
     }
     name, checksum = assets[sys.platform]
     installer = work.resolve() / name
-    fetch(installer, f"https://github.com/NESHTAT/openlife/releases/download/v0.7.0/{name}", checksum)
+    fetch(installer, f"https://github.com/NESHTAT/openlife/releases/download/v0.8.0/{name}", checksum)
     if sys.platform == "darwin":
         mount = work.resolve() / "previous"
         run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, installer)
@@ -145,6 +145,21 @@ def package(work, folder, out, speech):
                     old,
                     *speech,
                     timeout=300,
+                )
+                probe = SHELL / "target/release/examples" / f"draft_upgrade{ext}"
+                display = ["xvfb-run", "-a", "dbus-run-session", "--"] if sys.platform == "linux" else []
+                run(
+                    *display,
+                    sys.executable,
+                    "scripts/smoke_native.py",
+                    "--binary",
+                    binary,
+                    "--previous-binary",
+                    old,
+                    "--draft-probe",
+                    probe,
+                    env={**os.environ, "WEBKIT_DISABLE_DMABUF_RENDERER": "1"},
+                    timeout=360,
                 )
 
     ext = ".exe" if os.name == "nt" else ""
@@ -270,6 +285,17 @@ def build():
         raise ValueError("Expected a hex Ed25519 public key")
     os.chdir(ROOT)
     run("cargo", "build", "--release", "--locked", "--manifest-path", SHELL / "Cargo.toml")
+    if os.getenv("OPENLIFE_CHECK_UPGRADE") == "1":
+        run(
+            "cargo",
+            "build",
+            "--release",
+            "--locked",
+            "--manifest-path",
+            SHELL / "Cargo.toml",
+            "--example",
+            "draft_upgrade",
+        )
     out = ROOT / "dist/native"
     out.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory() as tmp:
