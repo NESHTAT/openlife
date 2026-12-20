@@ -3,12 +3,12 @@ import {recorder, type RecSnapshot} from '../../recorder'
 import {toast} from '../../toast-store'
 import {navigate} from '../../router'
 
-type Action = 'mini'|'main'|'hide'|RecSnapshot['state']
+type Action = 'mini'|'main'|'hide'|'fit'|RecSnapshot['state']
 declare global {
     interface Window {
         __OPENLIFE_DESKTOP__?: boolean
         __TAURI_INTERNALS__?: {
-            invoke(command:'desktop_mode', payload:{action:Action;seconds?:number}):Promise<void>
+            invoke(command:'desktop_mode', payload:{action:Action;seconds?:number;height?:number}):Promise<void>
             invoke(command:'system_audio', payload:{action:string;id:string}):Promise<ArrayBuffer>
             invoke(command:'background', payload:{action:'status'|'enable'|'disable'|'activity'|'notify'}):Promise<boolean>
         }
@@ -17,10 +17,10 @@ declare global {
 
 export const desktop = Boolean(window.__OPENLIFE_DESKTOP__ && window.__TAURI_INTERNALS__)
 
-export async function desktopMode(action:Action, seconds?:number) {
+export async function desktopMode(action:Action, value?:number) {
     if (!desktop) return false
     try {
-        await window.__TAURI_INTERNALS__!.invoke('desktop_mode',{action,seconds})
+        await window.__TAURI_INTERNALS__!.invoke('desktop_mode',action==='fit'?{action,height:value}:{action,seconds:value})
         return true
     } catch {
         toast('Не удалось переключить окно OpenLife')

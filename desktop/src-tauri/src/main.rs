@@ -195,6 +195,9 @@ fn display(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
         });
         window.set_min_size(None::<LogicalSize<f64>>)?;
         window.set_resizable(false)?;
+        #[cfg(target_os = "macos")]
+        status_menu::mini_frame(window, true)?;
+        #[cfg(not(target_os = "macos"))]
         window.set_decorations(false)?;
         window.set_always_on_top(true)?;
         let size = LogicalSize::new(360., 520.);
@@ -221,6 +224,9 @@ fn display(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
     } else if !mini {
         if let Some(bounds) = previous.take() {
             window.set_always_on_top(false)?;
+            #[cfg(target_os = "macos")]
+            status_menu::mini_frame(window, false)?;
+            #[cfg(not(target_os = "macos"))]
             window.set_decorations(true)?;
             window.set_resizable(true)?;
             window.set_size(bounds.size)?;
@@ -241,10 +247,20 @@ async fn desktop_mode(
     window: WebviewWindow,
     action: String,
     seconds: Option<u32>,
+    height: Option<u32>,
 ) -> Result<(), String> {
     match action.as_str() {
         "main" => display(&window, false),
         "mini" => display(&window, true),
+        "fit" => {
+            let layout = window.state::<Layout>();
+            let previous = layout.main.lock().unwrap();
+            if previous.is_some() {
+                window.set_size(LogicalSize::new(360, height.unwrap_or(520).clamp(240, 520)))
+            } else {
+                Ok(())
+            }
+        }
         "hide" => window.hide(),
         "idle" | "recording" | "paused" | "review" | "uploading" => {
             recorder_status(&window, &action, seconds.unwrap_or_default())

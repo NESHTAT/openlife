@@ -31,19 +31,19 @@ if (location.pathname === '/register' && document.querySelector('[name=username]
 } else if (location.pathname === '/app/record') {
     const mini = document.querySelector('.ol-mini')
     const openMini = document.querySelector('button[aria-label="Mini OpenLife"]')
-    const remove = document.querySelector('.rec-footnote .rec-controls button:not(.solid)')
-    if (!window.probing && remove && document.querySelector('.rec-review-marks button')) {
+    const remove = mini?.querySelector('.mini-controls > button:not(.solid)')
+    if (!window.probing && openMini && document.querySelector('.rec-review-marks button')) {
+        window.probing = 'review'
+        openMini.click()
+    } else if (window.probing === 'review' && remove && innerHeight < 520 &&
+        Math.abs(mini.offsetHeight - innerHeight) <= 1 && mini.offsetWidth === innerWidth) {
         window.probing = 'deleting'
-        document.title = 'OpenLife probe: deleting draft'
+        document.title = `OpenLife probe: deleting draft in Mini ${innerWidth}x${innerHeight}`
         remove.click()
     } else if (window.probing === 'deleting' && document.querySelector('.discard-recording[open]')) {
         window.probing = 'discarded'
-        document.querySelector('.discard-recording .solid').click()
-    } else if (!mini && window.probing === 'discarded' && openMini && document.querySelector('.recorder-card[data-state=idle]')) {
-        document.title = 'OpenLife probe: opening'
-        window.probing = 'opening'
-        openMini.click()
-    } else if (mini && window.probing === 'opening') {
+        mini.querySelector('.discard-recording .solid').click()
+    } else if (mini?.dataset.state === 'idle' && window.probing === 'discarded') {
         document.title = 'OpenLife probe: closing'
         window.probing = 'closing'
         mini.querySelector('.mini-expand').click()

@@ -11,6 +11,18 @@ typedef int (*OLAction)(int);
 
 static OLStatusMenu *controller;
 
+// Keep the titled window's native corners and shadow in Mini.
+void ol_mini_frame(void *handle, int mini) {
+    NSWindow *window = (__bridge NSWindow *)handle;
+    window.titleVisibility = mini ? NSWindowTitleHidden : NSWindowTitleVisible;
+    window.titlebarAppearsTransparent = mini;
+    if (mini) window.styleMask |= NSWindowStyleMaskFullSizeContentView;
+    else window.styleMask &= ~NSWindowStyleMaskFullSizeContentView;
+    for (NSWindowButton button = NSWindowCloseButton; button <= NSWindowZoomButton; button++) {
+        [window standardWindowButton:button].hidden = mini;
+    }
+}
+
 static NSImage *symbol(NSString *name) {
     if (@available(macOS 11.0, *)) {
         return [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];

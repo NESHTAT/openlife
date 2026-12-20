@@ -5,8 +5,19 @@ use tauri_plugin_autostart::ManagerExt;
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
 extern "C" {
+    fn ol_mini_frame(handle: *mut std::ffi::c_void, mini: i32);
     fn ol_menu_install(icon: *const u8, size: usize, action: extern "C" fn(i32) -> i32);
     fn ol_menu_update(state: i32, status: *const std::ffi::c_char, title: *const std::ffi::c_char);
+}
+
+pub fn mini_frame(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
+    let view = window.clone();
+    window.run_on_main_thread(move || {
+        if let Ok(handle) = view.ns_window() {
+            // AppKit runs synchronously while the window is alive.
+            unsafe { ol_mini_frame(handle, i32::from(mini)) }
+        }
+    })
 }
 
 pub fn install(app: &AppHandle) {
