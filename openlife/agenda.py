@@ -39,6 +39,48 @@ def matches(topic, title):
     return bool(topic and topic in title and re.search(r"(?<!\w)" + re.escape(topic) + r"(?!\w)", title))
 
 
+def meeting_brief(history):
+    """Select distinct sources, keeping a changed decision next to its earlier wording."""
+    records = {record["id"]: record for record in history["records"]}
+    brief = []
+    seen = set()
+
+    def key(item):
+        return item["recording_id"], item["start"]
+
+    def source(item):
+        record = records[item["recording_id"]]
+        return {
+            "recording_id": record["id"],
+            "title": record["title"],
+            "date": record["date"],
+            "start": item["start"],
+            "text": item["text"],
+        }
+
+    points = history["points"]
+    superseded = {key(p["previous"]) for p in points if "change" in p["tags"] and "previous" in p}
+    for kind in ("change", "decision", "question", "task", "promise", "related"):
+        added = 0
+        for item in history["tasks"] if kind == "task" else points:
+            if kind != "task" and (kind not in item["tags"] or key(item) in superseded):
+                continue
+            if key(item) in seen:
+                continue
+            entry = dict(kind=kind, **source(item))
+            if kind == "task":
+                entry.update(assignee=item["assignee"], deadline=item["deadline"])
+            elif kind == "change" and "previous" in item:
+                entry["previous"] = source(item["previous"])
+                seen.add(key(item["previous"]))
+            brief.append(entry)
+            seen.add(key(item))
+            added += 1
+            if added == (2 if kind == "task" else 1):
+                break
+    return brief
+
+
 def upcoming(db, user, limit=500, personal=None):
     if not can_process(db, user):
         return []
@@ -66,19 +108,8 @@ def upcoming(db, user, limit=500, personal=None):
         if len(result) < 3:
             if group:
                 if group["id"] not in prepared:
-                    prepared[group["id"]] = preparation(db, user, group)
-                history = prepared[group["id"]]
-                for point in history["points"][:2]:
-                    brief.append(
-                        dict(
-                            kind=point["tags"][0],
-                            text=point["text"],
-                            recording_id=point["recording_id"],
-                            start=point["start"],
-                        )
-                    )
-                for task in history["tasks"][:1]:
-                    brief.append(dict(kind="task", **task))
+                    prepared[group["id"]] = meeting_brief(preparation(db, user, group))
+                brief.extend(prepared[group["id"]])
             for item in personal:
                 if matches(item["topic"], event.title) or (group and matches(item["topic"], group["name"])):
                     brief.append(dict(kind=item["kind"], text=item["text"]))

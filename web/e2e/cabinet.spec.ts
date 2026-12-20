@@ -32,7 +32,12 @@ async function fixture(page: Page, meetingTitle:string|null=record.title) {
     '/v2/stats/conversations': {count:125, audio_seconds: 98520},
     '/v2/briefing': {
       hour:9,day:'2026-03-09',today:'2026-03-10',tomorrow:'2026-03-11',conversations:4,decisions:2,
-      appointments:[{id:'event1',title:'Презентация выставки',starts:'2026-03-10T10:30:00'}],
+      appointments:[{id:'event1',title:'Презентация выставки',starts:'2026-03-10T10:30:00',brief:[
+        {kind:'change',recording_id:id,title:'Планёрка',date:'2026-03-09T12:00:00Z',start:48,text:'Открытие выставки перенесли на 20 марта.',
+          previous:{recording_id:'design',title:'Обсуждение макетов',date:'2026-03-06T12:00:00Z',start:64,text:'Договорились открыть выставку 15 марта.'}},
+        {kind:'question',recording_id:id,title:'Планёрка',date:'2026-03-09T12:00:00Z',start:96,text:'Кто проведёт первую экскурсию?'},
+        {kind:'task',recording_id:id,title:'Планёрка',date:'2026-03-09T12:00:00Z',start:115,text:'Подтвердить время монтажа',assignee:'Анна',deadline:'2026-03-12'},
+      ]}],
       morning:{
         event:{id:'event1',title:'Презентация выставки',starts:'2026-03-10T10:30:00'},
         tasks:[{id:'a',recording_id:id,title:'Планёрка',description:'Согласовать макеты афиши',deadline:'2026-03-10',start:42,priority:'high'}],
@@ -840,6 +845,13 @@ for (const width of [390, 1280]) {
     await expect(page.getByRole('link',{name:/Вчера · 4 разговора · 2 решения/})).toHaveAttribute('href','/app/day?date=2026-03-09&view=digest')
     await expect(page.getByRole('link',{name:/Сегодня Согласовать макеты афиши/})).toHaveAttribute('href',`/app/conversations/${id}?tab=transcript&t=42`)
     await inspect('home')
+    await morning.getByText('К встрече · 3').click()
+    const brief=morning.locator('.meeting-brief')
+    await expect(brief.getByRole('link',{name:/Возможное изменение/})).toHaveAttribute('href',`/app/conversations/${id}?tab=transcript&t=48`)
+    await expect(brief.getByRole('link',{name:/Ранее/})).toHaveAttribute('href','/app/conversations/design?tab=transcript&t=64')
+    await expect(brief.getByText('Задача · Анна · до 12.03.2026')).toBeVisible()
+    if(process.env.OPENLIFE_SYNTHETIC_SCREENSHOTS==='1')await brief.screenshot({path:info.outputPath('preparation.png'),animations:'disabled'})
+    await morning.getByText('К встрече · 3').click()
     await page.getByRole('button',{name:'В избранное: План команды'}).click()
     await expect(page.getByRole('button',{name:'Убрать из избранного: План команды'})).toBeVisible()
     expect(calls).toContain(`/v2/conversations/${id}/bookmark`)

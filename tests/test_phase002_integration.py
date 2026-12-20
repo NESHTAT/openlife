@@ -270,6 +270,21 @@ def test_ask_across_confirmed_conversations(monkeypatch):
         assert {"change", "question", "decision", "promise"} <= {
             tag for p in detail["points"] for tag in p["tags"]
         }
+    calendar = "/api/v2/calendar"
+    event = {
+        "title": "Подготовка выставки",
+        "starts": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+        "connection": cards[0]["id"],
+    }
+    brief = client.post(calendar, headers=auth, json={"events": [event]}).json()[0]["brief"]
+    by_kind = {item["kind"]: item for item in brief}
+    change = by_kind["change"]
+    assert "июнь" in change["text"] and "в мае" in change["previous"]["text"]
+    assert change["previous"]["title"] == "Встреча 0" and change["title"] == "Встреча 1"
+    assert by_kind["question"]["text"] == "Когда открытие выставки?"
+    assert by_kind["task"]["deadline"] == "2026-03-02"
+    assert sum("афишу" in item["text"] for item in brief) == 1
+    assert "секретная" not in str(brief) and client.get(calendar, headers=other).json() == []
     body = {"query": "Что с выставкой?", "mode": "extractive", "thread_id": str(uuid4())}
     assert client.post("/api/v2/chat", headers=other, json=body).json()["kind"] == "insufficient"
     hits = client.post("/api/v2/chat", headers=auth, json=body).json()["claims"]
@@ -322,6 +337,8 @@ def test_ask_across_confirmed_conversations(monkeypatch):
     assert len(client.get(history, headers=auth).json()) == 3
     assert client.get(history, headers=auth).json()[0]["thread_id"] == body["thread_id"]
     assert client.delete(f"/api/v1/recordings/{confirmed[0][0]}", headers=auth).status_code == 204
+    current = client.get(calendar, headers=auth).json()[0]["brief"]
+    assert "Встреча 0" not in str(current) and "Когда открытие выставки?" not in str(current)
     assert client.get(history, headers=auth).json() == []
     assert client.post("/api/v2/chat", headers=auth, json=follow).json()["kind"] == "grounded"
     assert client.delete(history, headers=auth).status_code == 204
