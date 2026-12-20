@@ -32,7 +32,12 @@ test('Mini и кабинет управляют одной записью без
   })
   await page.route('**/api/**',route=>{
     const path=new URL(route.request().url()).pathname
-    const json=path.endsWith('/settings/profile')?{id:'00000000-0000-4000-8000-000000000001',onboarding:4,name:'Тест'}:
+    if(path.endsWith('/protection/draft'))return route.fulfill({json:{protected:false}})
+    const json=path.includes('/desktop/lock')?{locked:false}:path.endsWith('/settings/profile')?{id:'00000000-0000-4000-8000-000000000001',onboarding:4,name:'Тест'}:
+      path.endsWith('/chat/config')?{allowed:true,models:['Qwen3'],local_ai:true}:
+      path.endsWith('/chat')?{kind:'grounded',claims:[{text:'Макет сдаём в пятницу',title:'Планёрка',
+        source:{segment_id:'s1',recording_id:'one',start:42}},
+        {text:'Отправим после согласования',title:'Планёрка',source:{segment_id:'s2',recording_id:'one',start:90}}]}:
       path.endsWith('/settings/privacy')?{accepted:true}:
       path.endsWith('/asr/config')?{local:true,available:true,enabled:true}:
       path.endsWith('/conversations')?[{id:'one',title:'Планёрка',duration_seconds:420},{id:'two',title:'Обсуждение выставки',duration_seconds:700}]:[]
@@ -52,6 +57,35 @@ test('Mini и кабинет управляют одной записью без
   await expect(mini.locator('.mini-expand')).toBeInViewport({ratio:1})
   if(process.env.OPENLIFE_MINI_SCREENSHOT)await page.screenshot({path:process.env.OPENLIFE_MINI_SCREENSHOT})
   await expect(page.locator('html')).toHaveAttribute('data-tray',/^recording:[1-9]/)
+  await button('Спросить OpenLife').click()
+  const chat=page.locator('.mini-assistant')
+  await expect(chat.locator('.hands-free,.dictate')).toHaveCount(0)
+  const question=chat.getByRole('textbox')
+  await expect(question).toBeFocused()
+  await expect(button('Задать вопрос')).toBeInViewport({ratio:1})
+  if(process.env.OPENLIFE_CHAT_SCREENSHOT)await page.screenshot({path:process.env.OPENLIFE_CHAT_SCREENSHOT})
+  await button('Выбрать модель').click()
+  await expect(chat.getByText('Qwen3',{exact:false})).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(chat.getByRole('group')).toHaveCount(0)
+  await question.fill('Когда сдаём макет?')
+  const request=page.waitForRequest(r=>r.url().endsWith('/api/v2/chat'))
+  await question.press('Enter')
+  expect((await request).postDataJSON()).toMatchObject({mode:'extractive',query:'Когда сдаём макет?'})
+  const quote=chat.getByRole('link',{name:/Макет сдаём/})
+  await expect(quote).toHaveAttribute('href','/app/conversations/one?tab=transcript&t=42')
+  const second=chat.getByRole('link',{name:/Отправим после согласования/})
+  await expect(second).toHaveCount(0)
+  await button('Все цитаты · 2').click()
+  await expect(second).toHaveAttribute('href','/app/conversations/one?tab=transcript&t=90')
+  await button('Свернуть цитаты').click()
+  await expect(second).toHaveCount(0)
+  await question.fill('А кто отвечает?')
+  await page.keyboard.press('Escape')
+  await button('Спросить OpenLife').click()
+  await expect(question).toHaveValue('А кто отвечает?')
+  await expect(quote).toBeVisible()
+  await button('К диктофону').click()
   await menu('mark')
   await menu('toggle')
   await expect(mini.getByText('На паузе')).toBeVisible()
@@ -69,6 +103,271 @@ test('Mini и кабинет управляют одной записью без
   await expect(page.locator('html')).toHaveAttribute('data-captures','1')
 })
 
+test('Открытие Mini из трея не теряется во время проверки блокировки',async({page})=>{
+  await page.addInitScript(()=>{
+    localStorage.setItem('openlife.session',JSON.stringify({token:'fixture'}))
+    Object.assign(window,{__OPENLIFE_DESKTOP__:true,__TAURI_INTERNALS__:{
+      invoke:async(command:string,{action}:{action:string})=>{
+        if(command==='desktop_mode' && action==='mini'){
+          document.body.dataset.resizing='yes'
+          await new Promise<void>(resolve=>window.addEventListener('resize-ready',()=>resolve(),{once:true}))
+        }
+      },
+    }})
+  })
+  let release!:()=>void
+  const pending=new Promise<void>(resolve=>{release=resolve})
+  await page.route('**/api/**',async route=>{
+    const path=new URL(route.request().url()).pathname
+    if(path.includes('/desktop/lock')){
+      await pending
+      return route.fulfill({json:{locked:false}})
+    }
+    return route.fulfill({json:path.endsWith('/settings/profile')?{id:'owner',onboarding:4}:[]})
+  })
+  await page.goto(origin+'/app/record')
+  await expect(page.locator('.desktop-lock')).toBeVisible()
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('openlife:desktop',{detail:'mini'})))
+  await expect(page.locator('body')).toHaveAttribute('data-resizing','yes')
+  release()
+  await expect(page.locator('.desktop-lock')).toHaveCount(0)
+  await page.evaluate(()=>window.dispatchEvent(new Event('resize-ready')))
+  await expect(page.locator('.ol-mini')).toBeVisible()
+})
+
+test('Блокировка скрывает Mini и кабинет, запись продолжается до явной остановки',async({page})=>{
+  await page.addInitScript(()=>{
+    localStorage.setItem('openlife.session',JSON.stringify({token:'fixture'}))
+    Object.assign(window,{__OPENLIFE_DESKTOP__:true,__TAURI_INTERNALS__:{invoke:async()=>{}}})
+  })
+  let locked=false
+  await page.route('**/api/**',route=>{
+    const req=route.request()
+    const path=new URL(req.url()).pathname
+    if(path.includes('/desktop/lock')){
+      if(path.endsWith('/lock')&&req.method()==='POST')locked=true
+      if(path.endsWith('/unlock')){
+        if(!req.postDataJSON().password)return route.fulfill({status:403,json:{detail:'touch_unavailable'}})
+        if(req.postDataJSON().password!=='demo-valid')return route.fulfill({status:401,json:{detail:'invalid_credentials'}})
+        locked=false
+      }
+      return route.fulfill({json:{locked,minutes:5,biometric:true,available:true}})
+    }
+    if(path.endsWith('/protection/draft'))return route.fulfill({json:{protected:true,key:Buffer.alloc(32,7).toString('base64')}})
+    const json=path.endsWith('/settings/profile')?{id:'00000000-0000-4000-8000-000000000001',onboarding:4,name:'Анна'}:
+      path.endsWith('/settings/privacy')?{accepted:true}:path.endsWith('/asr/config')?{available:false,enabled:false}:
+      path.endsWith('/conversations')?[{id:'one',title:'Закрытая встреча'}]:[]
+    return route.fulfill({json})
+  })
+  await page.goto(origin+'/app/record')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await button('Mini OpenLife').click()
+  await page.setViewportSize({width:360,height:520})
+  await expect(page.getByText('Закрытая встреча')).toBeVisible()
+  await button('Начать запись').click()
+  await expect(page.locator('.ol-mini output')).not.toHaveText('00:00:00')
+  await button('Заблокировать OpenLife').click()
+  const field=page.getByLabel('Пароль аккаунта',{exact:true})
+  await expect(field).toBeVisible()
+  await expect(page.locator('.ol-mini,.app-shell')).toHaveCount(0)
+  await expect(page.locator('.locked-recording')).toContainText('Идёт запись')
+  await expect(page.locator('[data-desktop-mode="mini"] .desktop-lock')).toBeVisible()
+  if(process.env.OPENLIFE_LOCK_SCREENSHOT)await page.screenshot({path:process.env.OPENLIFE_LOCK_SCREENSHOT,animations:'disabled'})
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('openlife:desktop',{detail:'main'})))
+  await expect(page.locator('[data-desktop-mode="main"] .desktop-lock')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(field).toBeVisible()
+  await button('Touch ID').click()
+  await expect(page.getByRole('alert')).toContainText('Используйте пароль')
+  await field.fill('demo-wrong')
+  await button('Разблокировать').click()
+  await expect(page.getByRole('alert')).toHaveText('Неверный пароль')
+  await expect(field).toHaveValue('')
+  await button('Завершить').click()
+  await expect(page.getByText(/Запись остановлена/)).toBeVisible()
+  await expect(page.locator('audio')).toHaveCount(0)
+  await field.fill('demo-valid')
+  await field.press('Enter')
+  await expect(page.locator('audio[controls]')).toHaveAttribute('src',/^blob:/)
+  expect((await downloadAudio(page)).length).toBeGreaterThan(100)
+  await button('Заблокировать OpenLife').click()
+  await expect(field).toBeVisible()
+  await page.goto(origin+'/app/conversations/one')
+  await expect(field).toBeVisible()
+  await expect(page.locator('.app-shell')).toHaveCount(0)
+})
+
+test('Mini показывает личный план и продолжает только выбранный диалог',async({page})=>{
+  await page.addInitScript(()=>{
+    localStorage.setItem('openlife.session',JSON.stringify({token:'fixture'}))
+    Object.assign(window,{__OPENLIFE_DESKTOP__:true,__TAURI_INTERNALS__:{invoke:async()=>{}}})
+  })
+  const bodies:Record<string,unknown>[]=[]
+  let historyRequests=0
+  await page.route('**/api/**',route=>{
+    const req=route.request()
+    const path=new URL(req.url()).pathname
+    if(path.endsWith('/chat/history')){
+      historyRequests++
+      return route.fulfill({json:['Когда сдаём макет?','Где встречаемся?'].map((question,i)=>({
+        id:`entry-${i}`,thread_id:`thread-${i}`,created_at:'2026-03-15T12:00:00Z',question,kind:'grounded',
+        context:{connection:`project-${i}`},claims:[{text:i?'В офисе':'В пятницу',source:{segment_id:'s1',recording_id:'one',start:42}}],
+      }))})
+    }
+    if(path.endsWith('/chat')) bodies.push(req.postDataJSON())
+    if(path.endsWith('/protection/draft'))return route.fulfill({json:{protected:false}})
+    const json=path.includes('/desktop/lock')?{locked:false}:path.endsWith('/settings/profile')?{id:'00000000-0000-4000-8000-000000000001',onboarding:4,name:'Анна Иванова'}:
+      path.endsWith('/settings/privacy')?{accepted:true}:
+      path.endsWith('/chat/config')?{models:[],allowed:false}:
+      path.endsWith('/briefing/today')?{today:'2026-03-15',appointments:[],pending:[],reminders:[
+        {id:'task',description:'Согласовать макет',recording_id:'one',start:42,deadline:'2026-03-15'}]}:
+      path.endsWith('/memory/commitments')?{items:[]}:
+      path.endsWith('/chat')?{kind:'insufficient',claims:[]}:[]
+    return route.fulfill({json})
+  })
+  await page.goto(origin+'/app/record')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await button('Mini OpenLife').click()
+  await page.setViewportSize({width:360,height:520})
+  await button('Спросить OpenLife').click()
+  const chat=page.locator('.mini-assistant')
+  const field=chat.getByRole('textbox')
+  await expect(chat.locator('h1')).toHaveText(/, Анна$/)
+  await expect(button('Мои обещания')).toBeInViewport({ratio:1})
+  const screenshot=process.env.OPENLIFE_PERSONAL_SCREENSHOT
+  if(screenshot)await page.screenshot({path:`${screenshot}.png`,animations:'disabled'})
+  await button('План на сегодня').click()
+  await expect(chat.getByRole('link',{name:/Согласовать макет/})).toHaveAttribute('href','/app/conversations/one?tab=transcript&t=42')
+  if(screenshot)await page.screenshot({path:`${screenshot}-plan.png`,animations:'disabled'})
+  await button('Новый чат').click()
+  await button('Мои обещания').click()
+  await expect(chat.getByRole('log')).toContainText('не нашёл открытых обещаний')
+  expect(bodies).toHaveLength(0)
+  expect(historyRequests).toBe(0)
+  await button('История').click()
+  await expect(chat.getByRole('dialog')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(chat.getByRole('dialog')).toHaveCount(0)
+  await button('История').click()
+  await chat.locator('summary').filter({hasText:'Когда сдаём макет?'}).click()
+  await button('Продолжить диалог').click()
+  await expect(chat.getByRole('log')).toContainText('В пятницу')
+  await expect(chat.getByRole('log')).not.toContainText('В офисе')
+  await field.fill('А кто отвечает?')
+  await field.press('Enter')
+  await expect.poll(()=>bodies.length).toBe(1)
+  expect(bodies[0]).toMatchObject({connection:'project-0',thread_id:'thread-0',previous_questions:['Когда сдаём макет?']})
+  await button('Новый чат').click()
+  await field.fill('А кто отвечает?')
+  await field.press('Enter')
+  await expect.poll(()=>bodies.length).toBe(2)
+  expect(bodies[1].thread_id).not.toBe('thread-0')
+  expect(bodies[1].connection).toBeUndefined()
+  expect(bodies[1].previous_questions).toBeUndefined()
+})
+
+test('Mini разделяет диктовку и голосовой диалог и отключает микрофон при выходе',async({page})=>{
+  await page.addInitScript(()=>{
+    localStorage.setItem('openlife.session',JSON.stringify({token:'fixture'}))
+    Object.assign(window,{__OPENLIFE_DESKTOP__:true,__TAURI_INTERNALS__:{invoke:async()=>{}}})
+    Object.defineProperty(window,'SpeechSynthesisUtterance',{value:class {
+      constructor(public text:string){}
+    }})
+    Object.defineProperty(window,'speechSynthesis',{value:{
+      getVoices:()=>[{lang:'ru-RU',localService:false,name:'remote'},{lang:'ru-RU',localService:true,name:'offline'}],
+      speak:(msg:SpeechSynthesisUtterance)=>{document.body.dataset.spoken=`${msg.voice?.name}:${msg.text}`},
+      cancel:()=>{delete document.body.dataset.spoken},
+    }})
+    // A short tone followed by silence exercises the real audio meter and MediaRecorder.
+    navigator.mediaDevices.getUserMedia=async()=>{
+      const ctx=new AudioContext()
+      await ctx.resume()
+      const dest=ctx.createMediaStreamDestination()
+      const tone=ctx.createOscillator()
+      tone.connect(dest)
+      tone.start()
+      tone.onended=()=>{document.body.dataset.tone='done'}
+      tone.stop(ctx.currentTime+.8)
+      Object.assign(window,{testMic:dest.stream.getAudioTracks()[0]})
+      return dest.stream
+    }
+  })
+  const mic=()=>page.evaluate(()=>(window as Window & {testMic?:MediaStreamTrack}).testMic?.readyState)
+  let uploads=0
+  await page.route('**/api/**',route=>{
+    const req=route.request()
+    const path=new URL(req.url()).pathname
+    if(path.endsWith('/chat/dictation')){
+      expect(req.headers()['x-dictation-scope']).toBe('synthetic')
+      expect(req.postDataBuffer()?.length).toBeGreaterThan(0)
+      uploads++
+      return route.fulfill({json:{text:'Привет'}})
+    }
+    const json=path.includes('/desktop/lock')?{locked:false}:path.endsWith('/settings/profile')?{id:'00000000-0000-4000-8000-000000000001',onboarding:4}:
+      path.endsWith('/settings/privacy')?{accepted:true}:
+      path.endsWith('/asr/config')?{local:true,available:true,enabled:true,host:'этот компьютер',scope:'synthetic'}:
+      path.endsWith('/chat/config')?{allowed:false,models:[]}:[]
+    return route.fulfill({json})
+  })
+  await page.goto(origin+'/app/record')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await button('Mini OpenLife').click()
+  await page.setViewportSize({width:360,height:520})
+  await button('Спросить OpenLife').click()
+  const chat=page.locator('.mini-assistant')
+  const field=chat.getByRole('textbox')
+  await expect(button('Продиктовать вопрос')).toBeInViewport({ratio:1})
+  const confirmation=page.waitForEvent('dialog')
+  await button('Голосовой режим').click()
+  await (await confirmation).dismiss()
+  await expect(button('Голосовой режим')).toBeEnabled()
+  expect(await mic()).toBeUndefined()
+  page.on('dialog',dialog=>dialog.accept())
+  await button('Продиктовать вопрос').click()
+  await expect(page.locator('body')).toHaveAttribute('data-tone','done')
+  await expect(chat.locator('canvas')).toBeVisible()
+  await button('Закончить диктовку').click()
+  await expect(field).toHaveValue('Привет')
+  await expect(chat.locator('.ask-turn')).toHaveCount(0)
+  await expect.poll(mic).toBe('ended')
+  await field.fill('')
+  await button('Голосовой режим').click()
+  await expect(chat.locator('canvas')).toBeVisible()
+  // The baseline alone must not pass: check for microphone energy above it.
+  await expect.poll(()=>chat.locator('canvas').evaluate(canvas=>{
+    const {width,height}=canvas
+    const pixels=canvas.getContext('2d')!.getImageData(0,0,width,Math.floor(height/2)-5).data
+    return pixels.some((channel,i)=>i%4===3 && channel>0)
+  })).toBe(true)
+  await expect(button('Остановить голосовой режим')).toBeInViewport({ratio:1})
+  await expect(chat.getByText('Привет! Чем могу помочь?')).toBeVisible()
+  await expect(page.locator('body')).toHaveAttribute('data-spoken','offline:Привет! Чем могу помочь?')
+  await expect.poll(mic).toBe('live')
+  if(process.env.OPENLIFE_VOICE_SCREENSHOT)await page.screenshot({path:process.env.OPENLIFE_VOICE_SCREENSHOT})
+  await page.keyboard.press('Escape')
+  await expect.poll(mic).toBe('ended')
+  await expect(chat.locator('canvas')).toHaveCount(0)
+  await expect(page.locator('body')).not.toHaveAttribute('data-spoken',/.+/)
+  await button('Спросить OpenLife').click()
+  await button('Продиктовать вопрос').click()
+  await expect(button('Закончить диктовку')).toBeVisible()
+  await page.evaluate(()=>window.dispatchEvent(new Event('openlife:hide')))
+  await expect.poll(mic).toBe('ended')
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+  await expect(field).toBeEditable()
+  expect(uploads).toBe(2)
+  await button('Голосовой режим').click()
+  await expect(page.locator('body')).toHaveAttribute('data-spoken',/.+/)
+  await expect.poll(mic).toBe('live')
+  // The service saw the OS session lock while the assistant was speaking.
+  await page.route('**/api/v2/desktop/lock**',route=>route.fulfill({json:{locked:true}}))
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+  await expect(page.getByLabel('Пароль аккаунта',{exact:true})).toBeVisible()
+  await expect.poll(mic).toBe('ended')
+  await expect(page.locator('body')).not.toHaveAttribute('data-spoken',/.+/)
+  await expect(chat).toHaveCount(0)
+})
+
 test('при потере микрофона Mini останавливает таймер и восстанавливает прерванную запись',async({page})=>{
   await page.clock.install()
   await page.addInitScript(()=>{
@@ -83,7 +382,8 @@ test('при потере микрофона Mini останавливает т�
   })
   await page.route('**/api/**',route=>{
     const path=new URL(route.request().url()).pathname
-    const json=path.endsWith('/settings/profile')?{id:'00000000-0000-4000-8000-000000000001',onboarding:4}:
+    if(path.endsWith('/protection/draft'))return route.fulfill({json:{protected:true,key:Buffer.alloc(32,6).toString('base64')}})
+    const json=path.includes('/desktop/lock')?{locked:false}:path.endsWith('/settings/profile')?{id:'00000000-0000-4000-8000-000000000001',onboarding:4}:
       path.endsWith('/settings/privacy')?{accepted:true,retention_days:30}:path.endsWith('/asr/config')?{local:true,available:true,enabled:false}:[]
     return route.fulfill({json})
   })
@@ -98,6 +398,14 @@ test('при потере микрофона Mini останавливает т�
   const stopped=await clock.innerText()
   await page.clock.fastForward(5000)
   await expect(clock).toHaveText(stopped)
+  expect(await page.evaluate(()=>new Promise<boolean>(resolve=>{
+    const request=indexedDB.open('openlife')
+    request.onsuccess=()=>{
+      const rows=request.result.transaction('pending-recordings').objectStore('pending-recordings').getAll()
+      rows.onsuccess=()=>resolve(rows.result.length>1&&rows.result.every(row=>
+        row.version===1&&row.data instanceof ArrayBuffer&&row.iv.length===12&&!('marks' in row)))
+    }
+  }))).toBe(true)
   await page.reload()
   await expect(page.locator('.rec-action')).toContainText('Запись прервалась')
   await expect(page.locator('audio[controls]')).toHaveAttribute('src',/^blob:/)
@@ -148,7 +456,8 @@ test('Desktop смешивает два источника в один черн�
   })
   await page.route('**/api/**',r=>{
     const path=new URL(r.request().url()).pathname
-    const json=path.endsWith('/settings/profile')?{id:'00000000-0000-4000-8000-000000000001',onboarding:4}:
+    if(path.endsWith('/protection/draft'))return r.fulfill({json:{protected:false}})
+    const json=path.includes('/desktop/lock')?{locked:false}:path.endsWith('/settings/profile')?{id:'00000000-0000-4000-8000-000000000001',onboarding:4}:
       path.endsWith('/settings/privacy')?{accepted:true}:path.endsWith('/asr/config')?{enabled:false,available:false}:[]
     return r.fulfill({json})
   })
@@ -282,9 +591,10 @@ test('первая запись: разрешение после прослуш�
   expect(uploaded).toBe(false)
 })
 
-test('после перезагрузки диктофон собирает 3600 фрагментов по порядку и сохраняет отметку',async({page})=>{
-  await page.addInitScript(()=>{
+for(const encrypted of [false,true])test(`после перезагрузки диктофон собирает 3600 фрагментов по порядку и сохраняет отметку · ${encrypted?'шифрование Desktop':'браузер'}`,async({page})=>{
+  await page.addInitScript(encrypted=>{
     localStorage.setItem('openlife.session',JSON.stringify({token:'fixture'}))
+    if(encrypted)Object.assign(window,{__OPENLIFE_DESKTOP__:true,__TAURI_INTERNALS__:{invoke:async()=>{}}})
     // Accelerate one hour of one-second data events without a real microphone.
     window.MediaRecorder = class extends MediaRecorder {
       override start() {
@@ -299,9 +609,11 @@ test('после перезагрузки диктофон собирает 3600
         setTimeout(emit,0)
       }
     }
-  })
+  },encrypted)
   await page.route('**/api/**',route=>{
     const url=new URL(route.request().url()).pathname
+    if(url.includes('/desktop/lock'))return route.fulfill({json:{locked:false}})
+    if(url.endsWith('/protection/draft'))return route.fulfill({json:{protected:true,key:Buffer.alloc(32,9).toString('base64')}})
     return route.fulfill({json:url.endsWith('/settings/profile')?{id:'00000000-0000-4000-8000-000000000001'}:
       url.endsWith('/settings/privacy')?{accepted:true}:[]})
   })
@@ -320,6 +632,15 @@ test('после перезагрузки диктофон собирает 3600
   await page.getByPlaceholder('например: договорились о сроках').fill('Контрольный момент')
   await page.getByRole('button',{name:'Отметить момент'}).click()
   await expect.poll(count,{timeout:15000}).toBe(3601)
+  if(encrypted){
+    const deny=async(route:import('@playwright/test').Route)=>{await route.fulfill({status:503,json:{detail:'audio_key_unavailable'}})}
+    await page.route('**/desktop/protection/draft',deny)
+    await page.reload()
+    await expect(page.getByText(/Проверьте доступ к системному хранилищу/).first()).toBeVisible()
+    await expect(page.locator('audio[controls]')).toHaveCount(0)
+    expect(await count()).toBe(3601)
+    await page.unroute('**/desktop/protection/draft',deny)
+  }
   await page.reload()
   await expect(page.locator('.rec-action')).toContainText('Запись прервалась')
   await expect(page.getByRole('button',{name:/Контрольный момент/})).toBeVisible()
