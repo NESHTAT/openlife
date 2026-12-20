@@ -619,6 +619,11 @@ def test_archive_cursor_and_totals_are_scoped_to_owner():
     assert [r["id"] for r in rest] == [str(ids[1]), str(ids[3])]
     favorites = client.get(path, headers=first, params={**cursor, "bookmarked_only": True}).json()
     assert [r["id"] for r in favorites] == [str(ids[1])]
+    menu = "/api/v2/stats/menu"
+    counts = client.get(menu, headers=first).json()
+    assert counts["total"] == 2 and counts["favorites"] == 1
+    assert client.get(menu, headers=second).json()["favorites"] == 0
+    assert client.get(menu, headers=first, params={"tz": "Bad/Zone"}).status_code == 422
     bounds = {"since": (instant - timedelta(hours=1)).isoformat(), "until": now().isoformat()}
     assert client.get("/api/v2/stats/conversations", headers=first, params=bounds).json() == {
         "count": 2,

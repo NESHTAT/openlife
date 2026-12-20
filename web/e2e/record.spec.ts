@@ -13,6 +13,46 @@ async function downloadAudio(page:Page) {
   finally { await download.delete() }
 }
 
+test('Панель Mac загружает заголовки только по запросу и очищает их при блокировке',async({page})=>{
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,'platform',{value:'MacIntel'})
+    localStorage.setItem('openlife.session',JSON.stringify({token:'fixture'}))
+    Object.assign(window,{__OPENLIFE_DESKTOP__:true,__TAURI_INTERNALS__:{
+      invoke:async (_:string,{panel}:{panel?:string})=>{
+        if(panel)document.documentElement.dataset.panel=panel
+      }
+    }})
+  })
+  let locked=false,reads=0
+  await page.route('**/api/**',route=>{
+    const url=new URL(route.request().url())
+    if(url.pathname.endsWith('/desktop/lock') && route.request().method()==='POST')locked=true
+    if(url.pathname.endsWith('/conversations') && url.search==='?limit=3'){
+      reads++
+      return route.fulfill({json:[{id:'sample',title:'Планы на неделю',recorded_at:'2026-03-10T09:00:00Z',duration_seconds:65}]})
+    }
+    const json=url.pathname.includes('/desktop/lock')?{locked}:url.pathname.endsWith('/settings/profile')?
+      {id:'00000000-0000-4000-8000-000000000001',onboarding:4}:url.pathname.endsWith('/stats/menu')?
+        {total:12,today:1,favorites:2,tasks:3}:[]
+    return route.fulfill({json})
+  })
+  await page.goto(origin+'/app/record')
+  await expect(page.getByRole('button',{name:'Начать запись'})).toBeVisible()
+  const show=(recent:boolean)=>page.evaluate(detail=>{window.dispatchEvent(new CustomEvent('openlife:panel',{detail}))},recent)
+  const root=page.locator('html')
+  await show(false)
+  await expect(root).toHaveAttribute('data-panel',/"total":12/)
+  expect(reads).toBe(0)
+  await show(true)
+  await expect(root).toHaveAttribute('data-panel',/Планы на неделю.*1:05/)
+  await page.evaluate(()=>{window.dispatchEvent(new Event('openlife:lock'))})
+  await expect(page.locator('.desktop-lock')).toBeVisible()
+  await expect(root).toHaveAttribute('data-panel','{"clear":true}')
+  await show(true)
+  await expect(root).toHaveAttribute('data-panel',/заблокирован/)
+  expect(reads).toBe(1)
+})
+
 test('Mini и кабинет управляют одной записью без повторного доступа к микрофону', async ({page})=>{
   const uploadedMarks:number[]=[]
   await page.addInitScript(()=>{
