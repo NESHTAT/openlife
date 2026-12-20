@@ -54,6 +54,12 @@ html:has(.ol-mini,[data-desktop-mode=mini]) {scrollbar-gutter:auto;overflow:hidd
 .ol-mini .mini-question:not(.solid) {justify-content:space-between;padding:0 14px;min-height:42px;background:var(--fill);font-size:14px}
 .ol-mini .mini-expand:not(.solid) {font-size:13px;color:var(--muted)}
 .ol-mini .processing-prefs:empty {display:none}
+.ol-mini .mini-method:not(.solid) {font-size:13px;color:var(--muted);padding:3px 6px;overflow-wrap:anywhere}
+.mini-later,.mini-result>div+div {display:flex;gap:6px}
+.ol-mini .mini-later button,.ol-mini .mini-result button {flex:1;font-size:13px;padding:0 4px}
+.mini-result {background:var(--fill);padding:12px 8px 4px;border-radius:12px;text-align:center}
+.mini-result [role=status] {font-size:14px;font-weight:550;margin-bottom:4px}
+.ol-mini:has(.mini-result) .mini-signal :is(canvas,output) {display:none}
 .ol-mini[hidden],.mini-assistant[hidden] {display:none}
 .mini-assistant {
     position:fixed; inset:0; z-index:100; padding:10px 14px 14px;
