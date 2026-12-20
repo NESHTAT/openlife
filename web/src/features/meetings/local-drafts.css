@@ -1,0 +1,17 @@
+.local-drafts {margin-top:1.25rem;border-top:1px solid var(--border);padding-top:1rem}
+.local-drafts h2 {margin:0 0 .4rem;font-size:1rem;font-weight:550}
+.local-drafts button:not(.solid) {
+    display:flex;align-items:center;width:100%;padding:8px;gap:12px;border:0;
+    background:transparent;box-shadow:none;text-align:left;color:var(--ink);font-size:14px
+}
+.local-drafts button:enabled:hover {background:var(--fill)}
+.local-drafts button span {flex:1}
+.local-drafts small,.local-drafts p {display:block;font-size:13px;font-weight:400;color:var(--muted);margin:3px 0 0}
+.local-drafts svg {color:var(--muted);flex:none}
+.ol-mini .local-drafts {margin-top:4px;padding-top:10px}
+.ol-mini:has(.local-drafts) .mini-signal :is(canvas,output) {display:none}
+.ol-mini:has(.local-drafts) .mini-signal {padding:0}
+.ol-mini .local-drafts>div {max-height:153px;overflow:auto}
+.ol-mini .local-drafts button:not(.solid) {min-height:50px;padding:4px 6px}
+.ol-mini .local-drafts p {font-size:12px;margin:6px 0 0}
+.ol-mini .keep-draft:not(.solid) {font-size:14px;background:var(--fill)}

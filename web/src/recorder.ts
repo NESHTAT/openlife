@@ -12,7 +12,11 @@ import { SystemMix } from './system-audio'
 import {draftKey,draftWriteError,sealDraft,unsealDraft,vaultError,type Sealed} from './draft-vault'
 
 export type MarkDraft = { at: number; label: string }
+type DraftInfo = {key:string;size?:number;seconds?:number;interrupted?:boolean;unavailable?:boolean}
 export type RecSnapshot = {
+  drafts: DraftInfo[]
+  draftBusy: boolean
+  unsaved: boolean
   systemAudio: boolean
   state: 'idle' | 'recording' | 'paused' | 'review' | 'uploading'
   preview: Blob | null
@@ -47,8 +51,30 @@ function idb(): Promise<IDBDatabase> {
   return dbPromise
 }
 
-type Take = { count:number; size:number; type:string; marks:MarkDraft[]; interrupted?:boolean; seconds?:number }
+type Take = { count:number; size:number; type:string; marks:MarkDraft[]; interrupted?:boolean; seconds?:number; deferred?:boolean }
 const partsOf = (key:string) => IDBKeyRange.bound([key,0], [key,Infinity])
+
+async function decodeTake(key:string,meta:Take|Sealed|Blob,secret:CryptoKey|null):Promise<Take>{
+  if(meta instanceof Blob)return {count:1,size:meta.size,type:meta.type,marks:[]}
+  let take:Take
+  if('version' in meta){
+    if(!secret)throw Error(vaultError)
+    take=JSON.parse(new TextDecoder().decode(await unsealDraft(secret,key,meta)))
+  }else take=meta
+  if(!Number.isSafeInteger(take.count)||take.count<1||!Number.isSafeInteger(take.size)||take.size<1||
+    !Array.isArray(take.marks)||take.marks.some(m=>!Number.isFinite(m.at)||typeof m.label!=='string'))throw Error(vaultError)
+  return take
+}
+
+async function draftMetadata(key:string,secret:CryptoKey|null){
+  const db=await idb()
+  const meta=await new Promise<Take|Sealed|Blob>((resolve,reject)=>{
+    const req=db.transaction(IDB_STORE).objectStore(IDB_STORE).get(key)
+    req.onsuccess=()=>resolve(req.result)
+    req.onerror=()=>reject(req.error)
+  })
+  return {take:await decodeTake(key,meta,secret),legacy:meta instanceof Blob}
+}
 
 async function idbAppend(key: string, take: Take, parts: Blob[], secret:CryptoKey|null, replace=false): Promise<void> {
   const first=take.count-parts.length
@@ -62,9 +88,15 @@ async function idbAppend(key: string, take: Take, parts: Blob[], secret:CryptoKe
     const tx = db.transaction(IDB_STORE, 'readwrite')
     const store = tx.objectStore(IDB_STORE)
     // Readers see either the previous complete prefix or all the new parts and marks.
-    if(replace){store.delete(partsOf(key));store.delete(`${key}:marks`)}
-    values.forEach((part, i) => store.put(part, [key, first+i]))
-    store.put(metadata, key)
+    try {
+      if(replace){store.delete(partsOf(key));store.delete(`${key}:marks`)}
+      values.forEach((part, i) => store.put(part, [key, first+i]))
+      store.put(metadata, key)
+    }catch(error){
+      tx.abort()
+      reject(error)
+      return
+    }
     tx.oncomplete = () => resolve()
     tx.onabort = () => reject(tx.error)
   })
@@ -82,20 +114,18 @@ async function idbRead(key: string,secret:CryptoKey|null): Promise<({blob:Blob} 
     tx.oncomplete = () => resolve((async()=>{
       const meta: Take | Blob | Sealed | undefined = req.result
       if (!meta) return null
-      let take:Take
+      const take=await decodeTake(key,meta,secret)
       let chunks:BlobPart[]=parts.result
       if(meta instanceof Blob){
-        const marks=legacy.result?JSON.parse(await legacy.result.text()):[]
-        take={count:1,size:meta.size,type:meta.type,marks}
+        take.marks=legacy.result?JSON.parse(await legacy.result.text()):[]
         chunks=[meta]
       }else if('version' in meta){
         if(!secret)throw Error(vaultError)
-        take=JSON.parse(new TextDecoder().decode(await unsealDraft(secret,key,meta)))
         chunks=[]
         for(const [i,value] of parts.result.entries()){
           chunks.push(await unsealDraft(secret,`${key}:${i}`,value))
         }
-      }else take=meta
+      }
       const blob=new Blob(chunks,{type:take.type})
       if(chunks.length!==take.count||blob.size!==take.size)throw Error(vaultError)
       if(secret && !('version' in meta)){
@@ -148,7 +178,7 @@ class Recorder {
   private secret:CryptoKey|null=null
   private migrating=false
   async protectDrafts(token:string,enable:()=>Promise<{filename?:string}>){
-    if(this.starting||this.migrating||this.snapshot.state!=='idle')throw Error(vaultError)
+    if(this.starting||this.migrating||this.snapshot.draftBusy||this.snapshot.state!=='idle')throw Error(vaultError)
     this.migrating=true
     try{
       const keys=await ownerKeys(token)
@@ -160,6 +190,7 @@ class Recorder {
     }finally{this.migrating=false}
   }
   snapshot: RecSnapshot = {
+    drafts:[],draftBusy:false,unsaved:false,
     state: 'idle', systemAudio: false, seconds: 0, marks: [], preview: null, captions: [], captionStatus: '',
     progress: null, uncertain: false, interrupted:false, error: null, pendingId: null, pendingSize: 0,
   }
@@ -174,6 +205,7 @@ class Recorder {
   private savedMarks?: MarkDraft[]
   private saving = Promise.resolve()
   private captureToken = ''
+  private draftRequest=0
   private key = ''
   private timer: number | null = null
   private startedAt = 0
@@ -251,10 +283,14 @@ class Recorder {
   }
 
   async start(deviceId?: string, live = false) {
-    if (this.starting || this.snapshot.state !== 'idle') return
+    if (this.starting || this.migrating || this.snapshot.draftBusy || this.snapshot.state !== 'idle') return
+    this.draftRequest++
     this.starting = true
     try { await this.capture(deviceId,live) }
-    finally { this.starting = false }
+    finally {
+      this.starting = false
+      if(this.snapshot.state==='idle')void this.restorePending(false)
+    }
   }
 
   private async capture(deviceId:string|undefined, live:boolean) {
@@ -349,7 +385,7 @@ class Recorder {
     }
     this.startedAt = Date.now()
     this.pausedTotal = 0
-    this.set({ state: 'recording', seconds: 0, marks: [], error: null, progress: null, uncertain: false, interrupted:false,
+    this.set({ state: 'recording', drafts:[], unsaved:false, seconds: 0, marks: [], error: null, progress: null, uncertain: false, interrupted:false,
       preview: null, captions: [], captionStatus: live ? 'Слушаем…' : 'Запись без предварительной расшифровки' })
     this.captions?.cancel()
     if (live) {
@@ -362,6 +398,11 @@ class Recorder {
   }
 
   endSession() {
+    this.draftRequest++
+    this.set({drafts:[],draftBusy:false})
+    if(this.snapshot.state==='review'){
+      this.set({state:'idle',preview:null,pendingId:null,pendingSize:0,marks:[],seconds:0,interrupted:false,unsaved:false,error:null})
+    }
     this.captions?.cancel()
     if (this.starting) this.releaseAudio()
     if (this.snapshot.state==='recording' || this.snapshot.state==='paused') this.stop()
@@ -444,8 +485,7 @@ class Recorder {
     this.secret=null
     void this.saving.then(()=>idbDelete(key)).catch(() => {
       toast('Не удалось удалить черновик с устройства', {kind:'error'})
-      this.restorePending()
-    })
+    }).then(()=>this.restorePending(false))
     this.set({ state: 'idle', systemAudio:false, captions: [], marks:[], seconds:0, pendingId: null, pendingSize: 0, error: null, progress: null, uncertain: false })
   }
 
@@ -459,6 +499,7 @@ class Recorder {
     if (size === 0) {
       toast('Получить данные с микрофона не удалось — попробуйте ещё раз', { kind: 'error', icon: 'mic' })
       this.set({ state: 'idle', error: 'Получить данные с микрофона не удалось — попробуйте ещё раз' })
+      void this.restorePending(false)
       this.emitLifecycle('done')
       return
     }
@@ -468,6 +509,11 @@ class Recorder {
     if (this.key !== key) return
     this.secret=null
     this.chunks = []
+    if(this.captureToken!==loadSession()?.token){
+      this.closePreview()
+      this.emitLifecycle('done')
+      return
+    }
     this.set({state: 'review', preview, pendingSize: size, pendingId: this.key, progress: null})
     this.emitLifecycle('done')
   }
@@ -504,9 +550,9 @@ class Recorder {
       this.savedCount = count
       this.savedSize = size
       this.savedMarks = marks
-      this.set({ pendingId:key, pendingSize:size, ...(this.snapshot.error===draftWriteError?{error:null}:{}) })
+      this.set({ pendingId:key, pendingSize:size, unsaved:false, ...(this.snapshot.error===draftWriteError?{error:null}:{}) })
     }).catch(() => {
-      if(key===this.key)this.set({error:draftWriteError})
+      if(key===this.key)this.set({error:draftWriteError,unsaved:true})
     })
     return this.saving
   }
@@ -529,6 +575,7 @@ class Recorder {
       this.recorder = null
       this.captions?.cancel()
       this.set({ state: 'idle', preview: null, captions: [], progress: null, uncertain: false, pendingId: null, pendingSize: 0, error: null })
+      void this.restorePending(false)
       window.dispatchEvent(new CustomEvent('openlife:recorded', { detail: { id: record.id, reused: Boolean(record.reused) } }))
       this.emitLifecycle('done')
       toast(record.reused ? 'Запись совпала с существующей и не загружалась заново' : 'Запись отправлена на обработку', { kind: 'success' })
@@ -554,48 +601,111 @@ class Recorder {
   async retryPending() {
     const token = loadSession()?.token
     const {pendingId, preview, marks} = this.snapshot
-    if (!token || token !== this.captureToken || !pendingId || !preview || this.snapshot.state !== 'review') return
+    if (!token || token !== this.captureToken || !pendingId || !preview || this.snapshot.draftBusy || this.snapshot.state !== 'review') return
     this.set({ progress: 0, uncertain: false, error: null, state: 'uploading' })
     await this.uploadOne(token, preview, pendingId, marks)
   }
 
   async discardPending(key:string|null) {
-    if (!key || key!==this.snapshot.pendingId || this.snapshot.state !== 'review' || this.captureToken !== loadSession()?.token) return
+    if (!key || key!==this.snapshot.pendingId || this.snapshot.state !== 'review' || this.snapshot.draftBusy || this.captureToken !== loadSession()?.token) return
+    this.set({draftBusy:true})
     try {
       await idbDelete(key)
     } catch {
+      this.set({draftBusy:false})
       toast('Не удалось удалить запись с устройства. Попробуйте ещё раз', {kind:'error'})
       return
     }
     if (this.snapshot.pendingId!==key || this.snapshot.state!=='review') return
     this.captions?.cancel()
     this.chunks = []
-    this.set({ state: 'idle', preview: null, captions: [], marks:[], seconds:0, interrupted:false, pendingId: null, pendingSize: 0, progress: null, uncertain: false, error: null })
+    this.closePreview()
     toast('Запись удалена', {kind:'success'})
-    this.restorePending()
   }
 
-  restorePending() {
-    void (async () => {
-      try {
-        const token = loadSession()?.token ?? ''
-        if (this.captureToken !== token && this.snapshot.state === 'review') {
-          this.captions?.cancel()
-          this.set({state:'idle', preview:null, pendingId:null, pendingSize:0, captions:[], marks:[]})
-        }
-        if (this.snapshot.state !== 'idle') return
-        const keys = await ownerKeys(token)
-        if (keys.length) {
-          const draft = await idbRead(keys[0],await draftKey(token))
-          if (draft?.blob.size && token === loadSession()?.token && this.snapshot.state === 'idle') {
-            const {blob,marks} = draft
-            this.captureToken = token
-            this.set({state:'review', preview:blob, pendingId:keys[0], pendingSize:blob.size, marks, captions:[],
-              interrupted:!!draft.interrupted, seconds:draft.seconds ?? 0, error:null})
-          }
-        }
-      } catch { if(window.__OPENLIFE_DESKTOP__)this.set({error:vaultError}) }
-    })()
+  private closePreview(){
+    this.captions?.cancel()
+    this.set({state:'idle',draftBusy:false,unsaved:false,preview:null,captions:[],marks:[],seconds:0,interrupted:false,
+      pendingId:null,pendingSize:0,progress:null,uncertain:false,error:null})
+    void this.restorePending(false)
+  }
+
+  async deferPending(){
+    const {pendingId:key,preview,marks,seconds,interrupted,unsaved,state,draftBusy}=this.snapshot
+    const token=this.captureToken
+    if(!key||!preview||state!=='review'||draftBusy||token!==loadSession()?.token)return
+    this.set({draftBusy:true})
+    try{
+      const secret=await draftKey(token)
+      const meta=unsaved?null:await draftMetadata(key,secret)
+      if(token!==loadSession()?.token||key!==this.snapshot.pendingId)return
+      if(!meta || meta.legacy){
+        // Retry the entire in-memory take atomically, including any missing tail.
+        const parts:Blob[]=[]
+        for(let i=0;i<preview.size;i+=1048576)parts.push(preview.slice(i,i+1048576))
+        await idbAppend(key,{count:parts.length,size:preview.size,type:preview.type,marks,seconds,interrupted,deferred:true},parts,secret,true)
+      }else if(!meta.take.deferred){
+        await idbAppend(key,{...meta.take,deferred:true},[],secret)
+      }
+      if(token===loadSession()?.token && key===this.snapshot.pendingId)this.closePreview()
+    }catch{
+      if(key===this.snapshot.pendingId){
+        this.set({draftBusy:false})
+        toast('Не удалось сохранить черновик. Освободите место или скачайте аудио',{kind:'error'})
+      }
+    }
+  }
+
+  async restorePending(auto=true) {
+    const token=loadSession()?.token
+    if(!token || this.starting || this.migrating)return
+    if(this.captureToken!==token && this.snapshot.state==='review'){
+      this.captions?.cancel()
+      this.set({state:'idle',preview:null,pendingId:null,pendingSize:0,captions:[],marks:[],draftBusy:false,drafts:[]})
+    }
+    if(this.snapshot.state!=='idle'||this.snapshot.draftBusy)return
+    const request=++this.draftRequest
+    const current=()=>request===this.draftRequest && token===loadSession()?.token
+    try{
+      const keys=(await ownerKeys(token)).reverse()
+      const secret=keys.length?await draftKey(token):null
+      const drafts:DraftInfo[]=[]
+      let recover=false
+      for(const key of keys){
+        if(!current())return
+        try{
+          const {take}=await draftMetadata(key,secret)
+          drafts.push({key,size:take.size,seconds:take.seconds,interrupted:take.interrupted})
+          recover=!take.deferred
+        }catch{drafts.push({key,unavailable:true})}
+      }
+      if(!current())return
+      this.set({drafts,...(this.snapshot.error===vaultError && keys.length?{error:null}:{})})
+      if(auto && keys.length===1 && recover)await this.openDraft(keys[0],secret)
+    }catch{if(current() && window.__OPENLIFE_DESKTOP__)this.set({error:vaultError})}
+  }
+
+  async openDraft(key:string,secret?:CryptoKey|null){
+    const token=loadSession()?.token
+    if(!token||this.starting||this.migrating||this.snapshot.state!=='idle'||this.snapshot.draftBusy||
+      !this.snapshot.drafts.some(d=>d.key===key && !d.unavailable))return
+    const request=++this.draftRequest
+    this.set({draftBusy:true})
+    try{
+      if(!key.startsWith(`${await ownerId(token)}.`))throw Error()
+      const draft=await idbRead(key,secret===undefined?await draftKey(token):secret)
+      if(!draft?.blob.size)throw Error()
+      if(request!==this.draftRequest||token!==loadSession()?.token)return
+      this.captureToken=token
+      this.set({state:'review',drafts:[],draftBusy:false,unsaved:false,preview:draft.blob,pendingId:key,
+        pendingSize:draft.blob.size,marks:draft.marks,captions:[],systemAudio:false,
+        interrupted:!!draft.interrupted,seconds:draft.seconds??0,error:null})
+    }catch{
+      if(request===this.draftRequest){
+        this.set({draftBusy:false})
+        toast('Не удалось открыть черновик. Запись оставлена на устройстве',{kind:'error'})
+      }
+    }
   }
 }
 
