@@ -28,7 +28,7 @@ if (location.pathname === '/register' && document.querySelector('[name=username]
         localStorage.setItem('openlife.session',JSON.stringify({token:access_token}))
         location.replace('/app/record')
     }).catch(error => {document.title = `OpenLife probe: draft setup ${error?.name || 'failed'}`})
-} else if (location.pathname === '/app/record') {
+} else if (location.pathname === '/app/record' || window.probing === 'deleting-meeting') {
     const mini = document.querySelector('.ol-mini')
     const openMini = document.querySelector('button[aria-label="Mini OpenLife"]')
     const remove = mini?.querySelector('.mini-controls > button:not(.solid)')
@@ -72,10 +72,66 @@ if (location.pathname === '/register' && document.querySelector('[name=username]
                     await window.__TAURI_INTERNALS__.invoke('desktop_mode',{action:'main'})
                 }
             }
+            // Only the isolated smoke profile gets this synthetic, silent WAV.
+            window.probing = 'deleting-meeting'
+            window.confirm = () => false
+            const {token} = JSON.parse(localStorage.getItem('openlife.session'))
+            const api = async (path,options={}) => {
+                const result = await fetch('/api/'+path,{...options,headers:{
+                    Authorization:`Bearer ${token}`,...options.headers,
+                }})
+                if (!result.ok) throw Error(`HTTP ${result.status}`)
+                return result.json()
+            }
+            const privacy = await api('v1/settings/privacy')
+            await api('v1/settings/consent',{method:'PUT',headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({accepted:true,policy_version:privacy.policy_version})})
+            const wav = new Uint8Array(32044)
+            wav.set(new TextEncoder().encode('RIFF    WAVEfmt '))
+            wav.set(new TextEncoder().encode('data'),36)
+            const header = new DataView(wav.buffer)
+            for (const [at,n] of [[4,32036],[16,16],[24,16000],[28,32000],[40,32000]]) header.setUint32(at,n,true)
+            for (const [at,n] of [[20,1],[22,1],[32,2],[34,16]]) header.setUint16(at,n,true)
+            const {id} = await api('v1/recordings',{method:'POST',body:wav,headers:{
+                'Content-Type':'application/octet-stream','Idempotency-Key':crypto.randomUUID(),
+            }})
+            const waitFor = async read => {
+                for (let i=0;i<100;i++) {
+                    const value=read()
+                    if (value) return value
+                    await new Promise(resolve=>setTimeout(resolve,100))
+                }
+                throw Error('Missing control')
+            }
+            history.pushState(null,'',`/app/conversations/${id}`)
+            window.dispatchEvent(new PopStateEvent('popstate'))
+            const tools=()=>document.querySelector('[aria-label="Форматы и действия"]')
+            const action=name=>[...document.querySelectorAll('#meeting-options button')].find(b=>b.textContent.trim()===name && !b.disabled)
+            const dialog=()=>document.querySelector('.meeting-deletion[open]')
+            for (const name of ['Удалить протокол','Удалить расшифровку и протокол','Удалить встречу']) {
+                document.title=`OpenLife probe: ${name}`
+                const toggle=await waitFor(tools)
+                if(toggle.getAttribute('aria-expanded')==='false')toggle.click()
+                if(name==='Удалить встречу')(await waitFor(()=>action('В архив'))).click()
+                const trigger=await waitFor(()=>action(name))
+                trigger.click()
+                const cancel=(await waitFor(dialog)).querySelector('button')
+                if(document.activeElement!==cancel)throw Error('Unsafe focus')
+                cancel.click()
+                await waitFor(()=>!dialog())
+                trigger.click()
+                ;(await waitFor(dialog)).querySelector('.solid').click()
+                await waitFor(()=>!dialog())
+            }
+            await waitFor(()=>location.pathname==='/app/conversations')
+            if((await api('v1/recordings')).length)throw Error('Meeting still present')
+            history.replaceState(null,'','/app/record')
+            window.dispatchEvent(new PopStateEvent('popstate'))
+            await waitFor(()=>document.querySelector('button[aria-label="Заблокировать OpenLife"]'))
             window.probing = 'locking'
             document.title = 'OpenLife probe: locking'
             document.querySelector('button[aria-label="Заблокировать OpenLife"]').click()
-        })()
+        })().catch(error=>{document.title=`OpenLife probe: deletion failed ${error.name}`})
     } else if (window.probing === 'locking' && document.querySelector('.desktop-lock input[type=password]')) {
         document.title = 'OpenLife probe: locked'
         window.probing = 'locked'

@@ -14,6 +14,7 @@ import {draftKey,draftWriteError,sealDraft,unsealDraft,vaultError,type Sealed} f
 export type MarkDraft = { at: number; label: string }
 type DraftInfo = {key:string;size?:number;seconds?:number;interrupted?:boolean;unavailable?:boolean}
 export type RecSnapshot = {
+  miniResult:string|null
   drafts: DraftInfo[]
   draftBusy: boolean
   unsaved: boolean
@@ -190,7 +191,7 @@ class Recorder {
     }finally{this.migrating=false}
   }
   snapshot: RecSnapshot = {
-    drafts:[],draftBusy:false,unsaved:false,
+    drafts:[],draftBusy:false,unsaved:false,miniResult:null,
     state: 'idle', systemAudio: false, seconds: 0, marks: [], preview: null, captions: [], captionStatus: '',
     progress: null, uncertain: false, interrupted:false, error: null, pendingId: null, pendingSize: 0,
   }
@@ -399,7 +400,7 @@ class Recorder {
 
   endSession() {
     this.draftRequest++
-    this.set({drafts:[],draftBusy:false})
+    this.set({drafts:[],draftBusy:false,miniResult:null})
     if(this.snapshot.state==='review'){
       this.set({state:'idle',preview:null,pendingId:null,pendingSize:0,marks:[],seconds:0,interrupted:false,unsaved:false,error:null})
     }
@@ -530,7 +531,10 @@ class Recorder {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ start: m.at, end: m.at, label: m.label || null }),
         })
-      } catch { /* best effort: offline or duplicate second */ }
+      } catch (error) {
+        // A previous attempt may already have committed this timestamp.
+        if (!(error instanceof Error && error.message==='mark_conflict'))throw error
+      }
     }
   }
 
@@ -557,7 +561,7 @@ class Recorder {
     return this.saving
   }
 
-  private async uploadOne(token: string, blob: Blob, key: string, marks: MarkDraft[] = []) {
+  private async uploadOne(token: string, blob: Blob, key: string, marks: MarkDraft[], mini:boolean) {
     if (!token) {
       toast('Сессия истекла — войдите и загрузите файл вручную', { kind: 'error' })
       this.set({ state: 'idle', error: 'Сессия истекла — войдите и загрузите файл вручную' }); this.emitLifecycle('done'); return
@@ -565,45 +569,57 @@ class Recorder {
     const controller = new AbortController()
     const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm'
     const file = new File([blob], `запись-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')}.${ext}`, { type: blob.type })
+    let confirmed=false
     try {
       const record = await uploadRecording(token, file, key, controller.signal, p => this.set({ progress: p }), true, {
         'X-Recorded-At': new Date(Number(key.split('.')[1])).toISOString(),
       })
-      await idbDelete(key)
+      confirmed=true
       await this.pushMarks(token, record.id, marks)
+      await idbDelete(key)
       this.chunks = []
       this.recorder = null
       this.captions?.cancel()
-      this.set({ state: 'idle', preview: null, captions: [], progress: null, uncertain: false, pendingId: null, pendingSize: 0, error: null })
+      const current=token===loadSession()?.token
+      this.set({ state: 'idle', preview: null, captions: [], progress: null, uncertain: false, pendingId: null, pendingSize: 0, error: null,
+        marks:[],seconds:0,interrupted:false,unsaved:false,miniResult:mini&&current?record.id:null })
       void this.restorePending(false)
-      window.dispatchEvent(new CustomEvent('openlife:recorded', { detail: { id: record.id, reused: Boolean(record.reused) } }))
+      if(current)window.dispatchEvent(new CustomEvent('openlife:recorded', { detail: { id: record.id, reused: Boolean(record.reused),mini } }))
       this.emitLifecycle('done')
-      toast(record.reused ? 'Запись совпала с существующей и не загружалась заново' : 'Запись отправлена на обработку', { kind: 'success' })
+      if(current && !mini)toast(record.reused ? 'Запись совпала с существующей и не загружалась заново' : 'Запись отправлена на обработку', { kind: 'success' })
       return true
     } catch (e) {
-      if (e instanceof DOMException && e.name === 'AbortError') return
-      const network = e instanceof Error && (e.message === 'network' || /^HTTP 5/.test(e.message))
-      if (network) {
-        toast('Связь прервалась — запись сохранена локально и дойдёт позже', { kind: 'error', icon: 'upload' })
-      } else {
-        toast('Запись сохранена локально — загрузите её, когда появится сеть', { kind: 'error', icon: 'upload' })
+      if(token!==loadSession()?.token){
+        this.closePreview()
+        this.emitLifecycle('done')
+        return
       }
+      const network = e instanceof Error && (e.message === 'network' || /^HTTP 5/.test(e.message))
+      const error=this.snapshot.unsaved?draftWriteError:confirmed?
+        'Запись принята, но не удалось завершить сохранение · Повторите попытку':
+        'Не удалось подтвердить отправку · Черновик сохранён, повторите попытку'
+      if(!mini)toast(error,{kind:'error',icon:'upload'})
       this.set({
         state: this.snapshot.preview ? 'review' : 'idle',
-        uncertain: network,
-        error: network ? null : 'Запись сохранена локально — загрузите её, когда появится сеть',
+        uncertain: network || confirmed,
+        error,
       })
       this.emitLifecycle('done')
     }
   }
 
+  dismissResult(){
+    this.set({miniResult:null})
+  }
+
   // Send only the file the user has reviewed.
-  async retryPending() {
+  async retryPending(miniDraft?:string) {
     const token = loadSession()?.token
     const {pendingId, preview, marks} = this.snapshot
     if (!token || token !== this.captureToken || !pendingId || !preview || this.snapshot.draftBusy || this.snapshot.state !== 'review') return
+    if(miniDraft!==undefined && miniDraft!==pendingId)return
     this.set({ progress: 0, uncertain: false, error: null, state: 'uploading' })
-    await this.uploadOne(token, preview, pendingId, marks)
+    await this.uploadOne(token, preview, pendingId, marks,miniDraft!==undefined)
   }
 
   async discardPending(key:string|null) {

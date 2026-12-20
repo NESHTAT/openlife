@@ -104,6 +104,7 @@ export function RecorderPage({token, onOpenRecorded}: { token: string; onOpenRec
         void recorder.devices().then(setDevices)
         void recorder.restorePending()
         const onRecorded = (e: Event) => {
+            if((e as CustomEvent).detail?.mini)return
             const id = (e as CustomEvent).detail?.id as string | null
             if (id) onOpenRecorded(id)
         }

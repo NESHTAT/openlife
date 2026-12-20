@@ -751,6 +751,78 @@ for(const encrypted of [false,true])test(`после перезагрузки д
   await expect(page.locator('audio[controls]')).toHaveCount(0)
 })
 
+test('Mini проверяет согласие и адрес перед отправкой, повторяет с тем же ключом и ждёт расшифровку',async({page})=>{
+  await page.addInitScript(()=>{
+    localStorage.setItem('openlife.session',JSON.stringify({token:'fixture'}))
+    Object.assign(window,{__OPENLIFE_DESKTOP__:true,__TAURI_INTERNALS__:{invoke:async()=>{}}})
+  })
+  const keys:string[]=[]
+  const grants:unknown[]=[]
+  let locked=false,enabled=false,ready=false,host='first.example'
+  let release!:()=>void
+  const response=new Promise<void>(resolve=>{release=resolve})
+  await page.route('**/api/**',async route=>{
+    const req=route.request()
+    const path=new URL(req.url()).pathname
+    if(path.endsWith('/desktop/lock')&&req.method()==='POST')locked=true
+    if(path.endsWith('/desktop/lock/unlock'))locked=false
+    if(req.method()==='PUT'){
+      grants.push(req.postDataJSON())
+      if(path.endsWith('/asr/consent'))enabled=true
+    }
+    if(path.endsWith('/recordings')&&req.method()==='POST'){
+      keys.push(req.headers()['idempotency-key'])
+      if(keys.length===1)return route.abort()
+      await response
+      return route.fulfill({json:{id:'saved',status:'queued'},headers:{'Preference-Applied':'return-existing'}})
+    }
+    const json=path.includes('/desktop/lock')?{locked}:path.endsWith('/settings/profile')?
+      {id:'00000000-0000-4000-8000-000000000001',onboarding:4}:
+      path.endsWith('/protection/draft')?{protected:false}:
+      path.endsWith('/settings/privacy')?{accepted:true,retention_days:7}:
+      path.includes('/asr/')?{enabled,available:true,local:false,model:'Whisper',host,scope:host}:
+      path.endsWith('/activity/saved')?{record:{id:'saved',status:ready?'ready':'queued'},sequence:ready?2:1,
+        run_id:'run',generation:1,events:[{stage:ready?'ready':'transcribing'}]}:[]
+    return route.fulfill({json})
+  })
+  await page.goto(origin+'/app/record')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await button('Mini OpenLife').click()
+  await page.setViewportSize({width:360,height:520})
+  const mini=page.locator('.ol-mini')
+  await button('Начать запись').click()
+  await expect(mini.locator('output')).not.toHaveText('00:00:00')
+  await button('Завершить').click()
+  await expect(button('Расшифровать')).toHaveCount(0)
+  await button('Разрешить обработку').click()
+  await expect(mini.locator('.mini-method')).toContainText('first.example')
+  expect(grants).toEqual([{accepted:true,scope:'first.example'}])
+  host='second.example'
+  await button('Расшифровать').click()
+  await expect(mini.locator('.mini-method')).toContainText(host)
+  expect(keys).toEqual([])
+  await button('Расшифровать').click()
+  await expect(mini.getByRole('alert')).toContainText('Черновик сохранён')
+  await expect(button('Прослушать запись')).toBeVisible()
+  await button('Повторить отправку').dblclick()
+  await expect.poll(()=>keys.length).toBe(2)
+  expect(keys[0]).toBeTruthy()
+  expect(keys[1]).toBe(keys[0])
+  await expect(mini.getByRole('button',{name:/Передаём запись|Ждём подтверждения/})).toBeDisabled()
+  release()
+  await expect(mini.getByText('Распознаём речь')).toBeVisible()
+  await expect(page).toHaveURL(/\/app\/record$/)
+  await button('Заблокировать OpenLife').click()
+  await expect(mini).toHaveCount(0)
+  ready=true
+  await page.getByLabel('Пароль аккаунта',{exact:true}).fill('demo-valid')
+  await button('Разблокировать').click()
+  await expect(mini.getByText('Расшифровка готова')).toBeVisible()
+  await button('Открыть встречу').click()
+  await expect(page).toHaveURL(/\/app\/conversations\/saved$/)
+  expect(keys).toHaveLength(2)
+})
+
 test('три отложенные записи: выбор в Mini, удаление средней, изоляция и восстановление',async({page})=>{
   const owner='00000000-0000-4000-8000-000000000001'
   let profile=owner

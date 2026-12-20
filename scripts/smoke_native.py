@@ -5,7 +5,9 @@ import io
 import json
 import math
 import os
+import platform
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -31,11 +33,12 @@ def tone():
 
 
 @contextmanager
-def launch(command, state):
+def launch(command, state, port=0):
     stop_file = state / f"stop-{uuid4().hex}"
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    if not port:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
     with subprocess.Popen(
         [
             *command,
@@ -64,6 +67,61 @@ def launch(command, state):
             stop_file.touch()
             if proc.wait(timeout=45):
                 raise RuntimeError("Desktop exited unsuccessfully")
+
+
+def check_draft_upgrade(probe, old, new, protect):
+    """Keep the origin, account, and WebView store across two separate processes."""
+    if sys.platform == "darwin" and int(platform.mac_ver()[0].split(".")[0]) < 14:
+        raise RuntimeError("Isolated WebKit profiles require macOS 14 or later")
+    for mode in ("plain", "keychain" if protect else "sealed"):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("LOCALAPPDATA")) as tmp:
+            root = Path(tmp)
+            state = root / "state"
+            state.mkdir()
+            profile = uuid4().hex
+            credentials = {"username": "demo", "password": secrets.token_urlsafe(24)}
+            port = 0
+
+            def window(action, token=None):
+                subprocess.run(
+                    [str(probe.resolve()), str(port), action, mode, profile, str(root / "webview")],
+                    input=json.dumps({"token": token}),
+                    text=True,
+                    timeout=120,
+                    check=True,
+                )
+
+            try:
+                for action, binary, auth in (("write", old, "register"), ("read", new, "login")):
+                    with launch([str(binary.resolve())], state, port) as c:
+                        port = c.base_url.port
+                        token = c.post(f"/api/v1/auth/{auth}", json=credentials).raise_for_status().json()
+                        c.headers["Authorization"] = "Bearer " + token["access_token"]
+                        if mode == "keychain" and action == "write":
+                            result = c.post("/api/v2/desktop/protection").raise_for_status().json()
+                            assert result["state"] == "enabled"
+                        try:
+                            window(action, token["access_token"])
+                        except BaseException:
+                            if mode == "keychain" and action == "write":
+                                c.delete("/api/v1/auth/account").raise_for_status()
+                            raise
+                        assert c.get("/api/v1/recordings").raise_for_status().json() == []
+                    if mode == "keychain" and action == "write":
+                        # The creating executable has permission to remove the item on macOS.
+                        # Do not open a migrated database with the old binary.
+                        shutil.copytree(state, root / "cleanup")
+                print(f"WebView restart ({mode}): interrupted draft, 3 marks, bytes, seek and playback OK")
+            finally:
+                cleanup = root / "cleanup"
+                if cleanup.exists():
+                    with launch([str(old.resolve())], cleanup) as c:
+                        auth = c.post("/api/v1/auth/login", json=credentials).raise_for_status().json()
+                        c.headers["Authorization"] = "Bearer " + auth["access_token"]
+                        c.delete("/api/v1/auth/account").raise_for_status()
+                        assert not list((cleanup / "audio-keys").iterdir())
+                if sys.platform == "darwin":
+                    window("clean")
 
 
 def hourly_fixture(audio):
@@ -340,6 +398,7 @@ def temporary_keys(root, enabled):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path)
+    parser.add_argument("--draft-probe", type=Path, help="Run the separate persistent WebView upgrade check")
     parser.add_argument(
         "--previous-binary", type=Path, help="Create the temporary profile in an earlier Desktop release"
     )
@@ -351,6 +410,11 @@ if __name__ == "__main__":
         "--dialog", action="store_true", help="Download speaker models and check A-B-A-B speech"
     )
     args = parser.parse_args()
+    if args.draft_probe:
+        if not args.binary or not args.previous_binary:
+            parser.error("--draft-probe requires both server binaries")
+        check_draft_upgrade(args.draft_probe, args.previous_binary, args.binary, args.protect)
+        sys.exit(0)
     if args.previous_binary and (not (args.binary or args.protect) or args.hour):
         parser.error("--previous-binary requires --binary and cannot be combined with --hour")
     if args.dialog and not args.synthetic_speech:

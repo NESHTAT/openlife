@@ -2,7 +2,7 @@ import {useState, useEffect} from 'react'
 import {json, request, v2, type Privacy} from '../../api'
 import {SectionSkeleton} from '../../motion/Skeleton'
 
-type Gpu = {
+export type SpeechConfig = {
     local?:boolean
     available: boolean
     enabled: boolean
@@ -11,9 +11,12 @@ type Gpu = {
     model: string | null
 }
 
-export function ProcessingPrefs({token, onReady, onLocal}: { token: string; onReady: (ready: boolean) => void; onLocal?:(local:boolean)=>void }) {
+export function ProcessingPrefs({token, onReady, onLocal, onConfig, onSettings}: {
+    token:string; onReady:(ready:boolean)=>void; onLocal?:(local:boolean)=>void
+    onConfig?:(config:SpeechConfig|undefined)=>void; onSettings?:()=>void
+}) {
     const [privacy, accepted] = useState<Privacy>()
-    const [gpu, setGpu] = useState<Gpu>()
+    const [gpu, setGpu] = useState<SpeechConfig>()
     const [err, setErr] = useState(''),
         [busy, lock] = useState(false)
     useEffect(() => {
@@ -25,7 +28,7 @@ export function ProcessingPrefs({token, onReady, onLocal}: { token: string; onRe
             .catch(() => {
                 if (!c.signal.aborted) setErr('Не удалось загрузить настройки обработки — обновите страницу')
             })
-        void v2<Gpu>(token, '/asr/config', {signal: c.signal})
+        void v2<SpeechConfig>(token, '/asr/config', {signal: c.signal})
             .then((g) => {
                 if (!c.signal.aborted) setGpu(g)
             })
@@ -37,7 +40,8 @@ export function ProcessingPrefs({token, onReady, onLocal}: { token: string; onRe
     useEffect(() => {
         onReady(Boolean(privacy?.accepted && gpu?.available && gpu.enabled))
         onLocal?.(Boolean(gpu?.local))
-    }, [privacy, gpu, onReady, onLocal])
+        onConfig?.(gpu)
+    }, [privacy, gpu, onReady, onLocal, onConfig])
 
     async function consent() {
         if (!privacy || !gpu?.available || !gpu.scope || busy) return
@@ -50,7 +54,7 @@ export function ProcessingPrefs({token, onReady, onLocal}: { token: string; onRe
                 })))
             }
             if (!gpu.enabled) {
-                setGpu(await v2<Gpu>(token, '/asr/consent', json('PUT', {accepted: true, scope: gpu.scope})))
+                setGpu(await v2<SpeechConfig>(token, '/asr/consent', json('PUT', {accepted: true, scope: gpu.scope})))
             }
         } catch {
             setErr('Не удалось сохранить разрешение — попробуйте ещё раз')
@@ -70,7 +74,8 @@ export function ProcessingPrefs({token, onReady, onLocal}: { token: string; onRe
                 </div>
             )}
             {gpu && !gpu.available && (
-                <p role="status">Для распознавания <a href="/app/settings?section=models">подключите ключ Groq</a></p>
+                onSettings?<button onClick={onSettings}>Настроить распознавание</button>:
+                    <p role="status">Для распознавания <a href="/app/settings?section=models">подключите ключ Groq</a></p>
             )}
             {err && (
                 <p role="alert" className="error">
