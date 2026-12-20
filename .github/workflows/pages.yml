@@ -31,9 +31,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -o pipefail
-          gh api repos/NESHTAT/openlife/releases/latest |
-            python3 scripts/desktop_release.py --pages >> "$GITHUB_ENV"
+          for delay in 1 2 4 0; do
+            if gh api repos/NESHTAT/openlife/releases/latest > "$RUNNER_TEMP/release.json"; then
+              python3 scripts/desktop_release.py --pages < "$RUNNER_TEMP/release.json" >> "$GITHUB_ENV"
+              break
+            fi
+            if [ "$delay" = 0 ]; then exit 1; fi
+            sleep "$delay"
+          done
       - run: npm --prefix web run build:demo
         env:
           OPENLIFE_PAGES_URL: ${{ steps.pages.outputs.base_url }}
