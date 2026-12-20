@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod background;
+#[cfg(target_os = "macos")]
+mod status_menu;
 mod system_audio;
 
 use std::{
@@ -13,10 +15,13 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[cfg(not(target_os = "macos"))]
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
+use tauri::{
     AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
@@ -110,6 +115,7 @@ struct Layout {
     capturing: AtomicBool,
 }
 
+#[cfg(not(target_os = "macos"))]
 struct RecorderMenu {
     state: Mutex<String>,
     toggle: MenuItem<tauri::Wry>,
@@ -118,8 +124,6 @@ struct RecorderMenu {
 }
 
 fn recorder_status(window: &WebviewWindow, state: &str, seconds: u32) -> tauri::Result<()> {
-    let active = matches!(state, "recording" | "paused");
-    let paused = state == "paused";
     window
         .state::<Layout>()
         .capturing
@@ -139,8 +143,18 @@ fn recorder_status(window: &WebviewWindow, state: &str, seconds: u32) -> tauri::
         "paused" => format!("На паузе · {clock}"),
         "review" => "Несохранённая запись".into(),
         "uploading" => "Сохранение записи".into(),
-        _ => "Mini OpenLife".into(),
+        _ => "Готов к записи".into(),
     };
+    #[cfg(target_os = "macos")]
+    return status_menu::update(window, state, &label, &clock);
+    #[cfg(not(target_os = "macos"))]
+    update_tray(window, state, &label)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn update_tray(window: &WebviewWindow, state: &str, label: &str) -> tauri::Result<()> {
+    let active = matches!(state, "recording" | "paused");
+    let paused = state == "paused";
     let Some(controls) = window.try_state::<RecorderMenu>() else {
         return Ok(());
     };
@@ -158,15 +172,6 @@ fn recorder_status(window: &WebviewWindow, state: &str, seconds: u32) -> tauri::
     }
     if let Some(tray) = window.app_handle().tray_by_id("openlife") {
         let _ = tray.set_tooltip(Some(format!("OpenLife · {label}")));
-        #[cfg(target_os = "macos")]
-        {
-            let title = match state {
-                "recording" => format!("● {clock}"),
-                "paused" => format!("Ⅱ {clock}"),
-                _ => String::new(),
-            };
-            tray.set_title(Some(title))?;
-        }
     }
     Ok(())
 }
@@ -345,6 +350,10 @@ fn main() {
                     probe.app_handle().exit(2);
                 });
             }
+            #[cfg(target_os = "macos")]
+            status_menu::install(app.handle());
+            #[cfg(not(target_os = "macos"))]
+            {
             let mini = MenuItem::with_id(app, "mini", "Mini OpenLife", true, None::<&str>)?;
             let toggle = MenuItem::with_id(app, "toggle", "Приостановить запись", false, None::<&str>)?;
             let mark = MenuItem::with_id(app, "mark", "Добавить метку", false, None::<&str>)?;
@@ -354,11 +363,7 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "Завершить OpenLife", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&mini, &toggle, &mark, &stop, &separator, &open, &quit])?;
             app.manage(RecorderMenu { state: Mutex::new(String::new()), toggle, mark, stop });
-            let icon = if cfg!(target_os = "macos") {
-                include_bytes!("../icons/tray.png").as_slice()
-            } else {
-                include_bytes!("../icons/icon.png").as_slice()
-            };
+            let icon = include_bytes!("../icons/icon.png").as_slice();
             TrayIconBuilder::with_id("openlife")
                 .icon_templated(Image::from_bytes(icon)?)
                 .tooltip("OpenLife")
@@ -390,6 +395,7 @@ fn main() {
                     }
                 })
                 .build(app)?;
+            }
             let _ = app.global_shortcut().on_shortcut(
                 "CommandOrControl+Shift+Space",
                 |app, _, event| {

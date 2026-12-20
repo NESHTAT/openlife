@@ -1,6 +1,7 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react'
 import {recorder, type RecSnapshot} from '../../recorder'
 import {toast} from '../../toast-store'
+import {navigate} from '../../router'
 
 type Action = 'mini'|'main'|'hide'|RecSnapshot['state']
 declare global {
@@ -54,6 +55,15 @@ export function useMini(token:string,blocked=false) {
         }
         function change(event:Event) {
             const action = (event as CustomEvent).detail
+            if (action === 'settings' || action === 'record') {
+                void desktopMode('main').then(ok => {
+                    if (!ok || !active) return
+                    setMini(false)
+                    if (token && !locked.current && !document.querySelector('dialog[open]'))
+                        navigate(action === 'record' ? '/app/record' : '/app/settings')
+                })
+                return
+            }
             if (locked.current && (action==='toggle'||action==='mark')) return
             const {state} = recorder.snapshot
             if (action === 'toggle') {
