@@ -38,6 +38,13 @@ if (location.pathname === '/register' && document.querySelector('[name=username]
         openMini.click()
     } else if (window.probing === 'review' && remove && mini.querySelector('.mini-marks time')?.textContent === '0:00' && innerHeight < 520 &&
         Math.abs(mini.offsetHeight - innerHeight) <= 1 && mini.offsetWidth === innerWidth) {
+        window.probing = 'deferred'
+        document.title = `OpenLife probe: keeping draft in Mini ${innerWidth}x${innerHeight}`
+        mini.querySelector('.keep-draft').click()
+    } else if (window.probing === 'deferred' && mini?.querySelector('.local-drafts button:enabled')) {
+        window.probing = 'reopening'
+        mini.querySelector('.local-drafts button').click()
+    } else if (window.probing === 'reopening' && remove && mini.querySelector('.mini-marks span')?.textContent === 'Проверка') {
         window.probing = 'deleting'
         document.title = `OpenLife probe: deleting draft in Mini ${innerWidth}x${innerHeight}`
         remove.click()

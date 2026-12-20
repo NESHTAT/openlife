@@ -1,5 +1,6 @@
 import {ProcessingPrefs} from './ProcessingPrefs'
 import {DiscardRecording} from './DiscardRecording'
+import {LocalDrafts,KeepDraft} from './LocalDrafts'
 import {SystemAudio} from '../desktop/SystemAudio'
 import {Selection} from '../../motion/Selection'
 import {memo, useEffect, useLayoutEffect, useRef, useState, type RefObject} from 'react'
@@ -94,13 +95,14 @@ export function RecorderPage({token, onOpenRecorded}: { token: string; onOpenRec
     useEffect(() => {
         if (!snap.preview) {setAudioUrl(''); return}
         const url = URL.createObjectURL(snap.preview)
+        const player=review.current
         setAudioUrl(url)
-        return () => URL.revokeObjectURL(url)
+        return () => {player?.pause();URL.revokeObjectURL(url)}
     }, [snap.preview])
 
     useEffect(() => {
         void recorder.devices().then(setDevices)
-        recorder.restorePending()
+        void recorder.restorePending()
         const onRecorded = (e: Event) => {
             const id = (e as CustomEvent).detail?.id as string | null
             if (id) onOpenRecorded(id)
@@ -252,7 +254,7 @@ export function RecorderPage({token, onOpenRecorded}: { token: string; onOpenRec
                 {snap.state === 'idle' && (
                     <div className="rec-controls">
                         <motion.button className="solid primary-lg" {...tap} onClick={() => void start()}
-                                       disabled={starting || insecure}>
+                                       disabled={starting || insecure || snap.draftBusy}>
                             <Icon name="mic" size={18}/> {starting ? 'Запрашиваем доступ…' : 'Начать запись'}
                         </motion.button>
                     </div>
@@ -343,7 +345,8 @@ export function RecorderPage({token, onOpenRecorded}: { token: string; onOpenRec
                         {permitted && <p>{localSpeech ? 'Whisper расшифрует запись на этом компьютере' :
                             'Для расшифровки запись будет отправлена на сервер'}</p>}
                         <div className="rec-controls">
-                            {permitted && <button className="solid" disabled={deleting} onClick={() => void recorder.retryPending()}>Сформировать протокол</button>}
+                            {permitted && <button className="solid" disabled={deleting||snap.draftBusy} onClick={() => void recorder.retryPending()}>Сформировать протокол</button>}
+                            <KeepDraft snap={snap}/>
                             <DiscardRecording {...discardProps}/>
                         </div>
                     </> : snap.state!=='uploading' && <p>
@@ -354,6 +357,7 @@ export function RecorderPage({token, onOpenRecorded}: { token: string; onOpenRec
                 </div>
             </div>
 
+            <LocalDrafts snap={snap}/>
             <div className="line-actions" style={{justifyContent: 'center', marginTop: '1rem'}}>
                 <button className="ghost" onClick={() => navigate('/app/conversations')}>К моим разговорам</button>
             </div>

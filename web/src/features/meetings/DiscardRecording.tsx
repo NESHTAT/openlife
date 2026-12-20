@@ -17,7 +17,7 @@ export function DiscardRecording({snap,audio,deleting,setDeleting,active=false}:
         finally {setDeleting(false)}
     }
     return <>
-        <button className={active?'ghost':undefined} disabled={deleting} onClick={()=>{audio.current?.pause();dialog.current?.showModal()}}>
+        <button className={active?'ghost':undefined} disabled={deleting||snap.draftBusy} onClick={()=>{audio.current?.pause();dialog.current?.showModal()}}>
             {active?<><Icon name="close" size={16}/> Отменить запись</>:deleting?'Удаляем…':'Удалить'}
         </button>
         <dialog ref={dialog} className="discard-recording" aria-labelledby={id} aria-describedby={id+'-info'}>

@@ -3,6 +3,7 @@ import {ArrowLeft,ArrowRight,AudioLines,Bookmark,ChevronDown,AppWindow,Mic,Minus
 import AskPage from '../meetings/AskPage'
 import {fmtBytes,fmtClock,v2,type Conversation} from '../../api'
 import {DiscardRecording} from '../meetings/DiscardRecording'
+import {LocalDrafts,KeepDraft} from '../meetings/LocalDrafts'
 import {recorder} from '../../recorder'
 import {navigate} from '../../router'
 import {createVoiceWave,type VoiceWave} from '../../motion/voice-wave'
@@ -134,7 +135,7 @@ export default function Mini({token,name,expand}:{token:string;name?:string|null
         </button>
         <button className="solid" onClick={()=>recorder.stop()}><Square size={13} fill="currentColor"/>Завершить</button>
     </> : idle ?
-        <button className="solid" disabled={starting} onClick={()=>void start()}><Mic size={17}/>{starting?'Подключение…':'Начать запись'}</button>
+        <button className="solid" disabled={starting||snap.draftBusy} onClick={()=>void start()}><Mic size={17}/>{starting?'Подключение…':'Начать запись'}</button>
         : <button className="solid" disabled={state==='uploading'} onClick={()=>void open('/app/record')}>
             Сохранение…
         </button>
@@ -181,12 +182,14 @@ export default function Mini({token,name,expand}:{token:string;name?:string|null
         </div>}
         {idle && <SystemAudio enabled={snap.systemAudio} disabled={starting}/>}
         <div className="mini-controls">{review?<>
-            <button className="solid" disabled={deleting} onClick={()=>void open('/app/record')}>Открыть запись</button>
+            <button className="solid" disabled={deleting||snap.draftBusy} onClick={()=>void open('/app/record')}>Открыть запись</button>
             <DiscardRecording snap={snap} audio={audio} deleting={deleting} setDeleting={setDeleting}/>
         </>:buttons}</div>
+        {review && <KeepDraft snap={snap}/>}
         {snap.error && <p role="alert">{snap.error}</p>}
         <div hidden={!idle}><ProcessingPrefs token={token} onReady={setPermitted}/></div>
-        {(failed || !!recent?.length) && <section>
+        <LocalDrafts snap={snap}/>
+        {!(idle && snap.drafts.length) && !(review && snap.marks.length) && (failed || !!recent?.length) && <section>
             <h2>Последние разговоры</h2>
             {failed ? <p>Не удалось загрузить разговоры</p> :
                 recent?.map(row=><button key={row.id} onClick={()=>void open(`/app/conversations/${row.id}`)}>
