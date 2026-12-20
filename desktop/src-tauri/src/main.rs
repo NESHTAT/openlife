@@ -176,6 +176,19 @@ fn update_tray(window: &WebviewWindow, state: &str, label: &str) -> tauri::Resul
     Ok(())
 }
 
+fn size_mini(window: &WebviewWindow, height: u32) -> tauri::Result<()> {
+    let size = LogicalSize::new(360, height.clamp(240, 520));
+    // GTK ignores resize requests on non-resizable windows. Constrain both
+    // dimensions instead so the webview can shrink after the draft loads.
+    #[cfg(target_os = "linux")]
+    {
+        window.set_max_size(None::<LogicalSize<u32>>)?;
+        window.set_min_size(Some(size))?;
+        window.set_max_size(Some(size))?;
+    }
+    window.set_size(size)
+}
+
 fn display(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
     let layout = window.state::<Layout>();
     let mut previous = layout.main.lock().unwrap();
@@ -196,14 +209,14 @@ fn display(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
             maximized,
         });
         window.set_min_size(None::<LogicalSize<f64>>)?;
+        #[cfg(not(target_os = "linux"))]
         window.set_resizable(false)?;
         #[cfg(target_os = "macos")]
         status_menu::mini_frame(window, true)?;
         #[cfg(not(target_os = "macos"))]
         window.set_decorations(false)?;
         window.set_always_on_top(true)?;
-        let size = LogicalSize::new(360., 520.);
-        window.set_size(size)?;
+        size_mini(window, 520)?;
         #[cfg(not(target_os = "macos"))]
         if let Some(screen) = monitor {
             let area = screen.work_area();
@@ -212,8 +225,8 @@ fn display(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
             let y = area.position.y;
             let right = x + area.size.width as i32;
             let bottom = y + area.size.height as i32;
-            let width = (size.width * scale) as i32;
-            let height = (size.height * scale) as i32;
+            let width = (360. * scale) as i32;
+            let height = (520. * scale) as i32;
             let left = (cursor.x as i32 - width / 2)
                 .min(right - width - 8)
                 .max(x + 8);
@@ -231,6 +244,8 @@ fn display(window: &WebviewWindow, mini: bool) -> tauri::Result<()> {
             status_menu::mini_frame(window, false)?;
             #[cfg(not(target_os = "macos"))]
             window.set_decorations(true)?;
+            #[cfg(target_os = "linux")]
+            window.set_max_size(None::<LogicalSize<u32>>)?;
             window.set_resizable(true)?;
             window.set_size(bounds.size)?;
             window.set_position(bounds.position)?;
@@ -263,14 +278,10 @@ async fn desktop_mode(
             let layout = window.state::<Layout>();
             let previous = layout.main.lock().unwrap();
             if previous.is_some() {
-                window
-                    .set_size(LogicalSize::new(360, height.unwrap_or(520).clamp(240, 520)))
-                    .and_then(|()| {
-                        #[cfg(target_os = "macos")]
-                        return status_menu::anchor_mini(&window);
-                        #[cfg(not(target_os = "macos"))]
-                        Ok(())
-                    })
+                let result = size_mini(&window, height.unwrap_or(520));
+                #[cfg(target_os = "macos")]
+                let result = result.and_then(|()| status_menu::anchor_mini(&window));
+                result
             } else {
                 Ok(())
             }
@@ -377,7 +388,9 @@ fn main() {
                         thread::sleep(Duration::from_millis(250));
                         let _ = probe.eval(include_str!("smoke.js"));
                     }
-                    probe.app_handle().exit(2);
+                    // A synthetic draft must not block shutdown on probe timeout.
+                    eprintln!("OpenLife window probe timed out");
+                    probe.app_handle().exit(1);
                 });
             }
             #[cfg(target_os = "macos")]

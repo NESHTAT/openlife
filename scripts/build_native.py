@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -58,6 +59,25 @@ def model_files(archive, dest):
         raise ValueError("Missing Whisper weights")
 
 
+@contextmanager
+def windows_stage():
+    programs = Path(os.environ["LOCALAPPDATA"]) / "Programs"
+    programs.mkdir(exist_ok=True)
+    directory = tempfile.TemporaryDirectory(dir=programs)
+    try:
+        yield Path(directory.name) / "OpenLife"
+    finally:
+        # Windows can briefly retain an executable handle after PostgreSQL exits.
+        for delay in (0.25, 0.5, 1, 2, 4, 0):
+            try:
+                directory.cleanup()
+                break
+            except PermissionError as exc:
+                if not delay or exc.winerror not in (5, 32):
+                    raise
+                time.sleep(delay)
+
+
 def windows_read_access(stage):
     # PostgreSQL drops administrator privileges when starting on hosted Windows runners.
     run(
@@ -99,9 +119,7 @@ def previous_server(work):
         finally:
             run("hdiutil", "detach", mount)
     elif os.name == "nt":
-        programs = Path(os.environ["LOCALAPPDATA"]) / "Programs"
-        with tempfile.TemporaryDirectory(dir=programs) as dest:
-            stage = Path(dest) / "OpenLife"
+        with windows_stage() as stage:
             run(installer, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/DIR={stage}", timeout=180)
             windows_read_access(stage)
             yield stage / "server/OpenLife.exe"
@@ -192,10 +210,7 @@ def package(work, folder, out, speech):
         result = out / "OpenLife-preview-Windows-x86_64.exe"
         # PostgreSQL drops administrator privileges. Exercise the program files under
         # the user's Programs directory rather than the build agent's private temp tree.
-        programs = Path(os.environ["LOCALAPPDATA"]) / "Programs"
-        programs.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=programs) as installed:
-            stage = Path(installed) / "OpenLife"
+        with windows_stage() as stage:
             shutil.copytree(folder, stage)
             windows_read_access(stage)
             smoke(stage / "server/OpenLife.exe")

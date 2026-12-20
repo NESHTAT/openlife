@@ -34,12 +34,15 @@ if (location.pathname === '/register' && document.querySelector('[name=username]
     const remove = mini?.querySelector('.mini-controls > button:not(.solid)')
     if (!window.probing && openMini && document.querySelector('.rec-review-marks button')) {
         window.probing = 'review'
+        document.title = 'OpenLife probe: opening Mini'
         openMini.click()
     } else if (window.probing === 'review' && remove && innerHeight < 520 &&
         Math.abs(mini.offsetHeight - innerHeight) <= 1 && mini.offsetWidth === innerWidth) {
         window.probing = 'deleting'
         document.title = `OpenLife probe: deleting draft in Mini ${innerWidth}x${innerHeight}`
         remove.click()
+    } else if (window.probing === 'review' && mini) {
+        document.title = `OpenLife probe: ${mini.dataset.state} ${mini.offsetWidth}x${mini.offsetHeight} in ${innerWidth}x${innerHeight}`
     } else if (window.probing === 'deleting' && document.querySelector('.discard-recording[open]')) {
         window.probing = 'discarded'
         mini.querySelector('.discard-recording .solid').click()
