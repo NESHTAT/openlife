@@ -511,8 +511,8 @@ test('Desktop смешивает два источника в один черн�
   expect(levels[1]).toBeGreaterThan(.04)
   expect(levels[2]).toBeLessThan(.03)
 
-  page.once('dialog',dialog=>dialog.accept())
   await button('Удалить').click()
+  await page.getByRole('dialog',{name:'Удалить запись?'}).getByText('Удалить запись',{exact:true}).click()
   await expect(system).not.toBeChecked()
   await system.click()
   await button('Начать запись').click()
@@ -653,9 +653,17 @@ for(const encrypted of [false,true])test(`после перезагрузки д
   const data=await downloadAudio(page)
   const bytes=Array.from(new Uint32Array(data.buffer,data.byteOffset,data.byteLength/4))
   expect(bytes).toEqual(Array.from({length:3600},(_,i)=>i))
-  page.once('dialog',dialog=>dialog.accept())
+  await page.evaluate(()=>{window.confirm=()=>false})
   await page.getByRole('button',{name:'Удалить',exact:true}).click()
+  const dialog=page.getByRole('dialog',{name:'Удалить запись?'})
+  await dialog.getByText('Оставить').click()
+  expect(await count()).toBe(3601)
+  await page.getByRole('button',{name:'Удалить',exact:true}).click()
+  await dialog.getByRole('button',{name:'Удалить запись'}).click()
   await expect.poll(count).toBe(0)
+  await page.reload()
+  await expect(page.getByRole('button',{name:'Начать запись'})).toBeVisible()
+  await expect(page.locator('audio[controls]')).toHaveCount(0)
 })
 
 test('диктофон открывает старый черновик с отметками только у владельца',async({page})=>{
@@ -684,6 +692,21 @@ test('диктофон открывает старый черновик с от�
   await page.reload()
   await expect(page.getByRole('button',{name:/Старая отметка/})).toBeVisible()
   await expect(page.locator('audio[controls]')).toBeVisible()
+  await page.evaluate(()=>{
+    const remove=IDBObjectStore.prototype.delete
+    IDBObjectStore.prototype.delete=function(key){
+      IDBObjectStore.prototype.delete=remove
+      this.transaction.abort()
+      return remove.call(this,key)
+    }
+  })
+  await page.getByRole('button',{name:'Удалить',exact:true}).click()
+  await page.getByRole('button',{name:'Удалить запись'}).click()
+  await expect(page.getByText(/Не удалось удалить запись с устройства/)).toBeVisible()
+  await expect(page.locator('audio[controls]')).toBeVisible()
+  await page.getByRole('button',{name:'Удалить',exact:true}).click()
+  await page.getByRole('button',{name:'Удалить запись'}).click()
+  await expect(page.getByRole('button',{name:'Начать запись'})).toBeVisible()
 })
 
 test('capture retains audio across a failed upload and retry',async({page})=>{

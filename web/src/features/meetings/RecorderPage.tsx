@@ -88,6 +88,26 @@ export function RecorderPage({token, onOpenRecorded}: { token: string; onOpenRec
     const [localSpeech, setLocalSpeech] = useState(false)
     const [audioUrl, setAudioUrl] = useState('')
     const review = useRef<HTMLAudioElement>(null)
+    const discard = useRef<HTMLDialogElement>(null)
+    const [deleting,setDeleting] = useState(false)
+    useLayoutEffect(()=>{
+        discard.current?.close()
+    },[snap.state==='review'?snap.pendingId:null])
+    function askToDiscard(){
+        review.current?.pause()
+        discard.current?.showModal()
+    }
+    async function confirmDiscard(){
+        if(deleting)return
+        discard.current?.close()
+        if(snap.state!=='review'){
+            recorder.cancel()
+            return
+        }
+        setDeleting(true)
+        try {await recorder.discardPending(snap.pendingId)}
+        finally {setDeleting(false)}
+    }
     useEffect(() => {
         if (!snap.preview) {setAudioUrl(''); return}
         const url = URL.createObjectURL(snap.preview)
@@ -280,9 +300,7 @@ export function RecorderPage({token, onOpenRecorded}: { token: string; onOpenRec
                             }} disabled={snap.state === 'paused'}>
                                 <Icon name="flag" size={16}/> Отметить момент
                             </motion.button>
-                            <motion.button className="ghost" {...tap} onClick={() => {
-                                if (window.confirm('Остановить и удалить эту запись вместе с отметками?')) recorder.cancel()
-                            }}>
+                            <motion.button className="ghost" {...tap} onClick={askToDiscard}>
                                 <Icon name="close" size={16}/> Отменить запись
                             </motion.button>
                         </div>
@@ -344,10 +362,8 @@ export function RecorderPage({token, onOpenRecorded}: { token: string; onOpenRec
                         {permitted && <p>{localSpeech ? 'Whisper расшифрует запись на этом компьютере' :
                             'Для расшифровки запись будет отправлена на сервер'}</p>}
                         <div className="rec-controls">
-                            {permitted && <button className="solid" onClick={() => void recorder.retryPending()}>Сформировать протокол</button>}
-                            <button onClick={() => {
-                                if (window.confirm('Удалить локальную запись и все её отметки?')) void recorder.discardPending()
-                            }}>Удалить</button>
+                            {permitted && <button className="solid" disabled={deleting} onClick={() => void recorder.retryPending()}>Сформировать протокол</button>}
+                            <button disabled={deleting} onClick={askToDiscard}>{deleting?'Удаляем…':'Удалить'}</button>
                         </div>
                     </> : snap.state!=='uploading' && <p>
                         {permitted ? localSpeech ? 'Whisper расшифровывает речь на этом компьютере без интернета' :
@@ -357,6 +373,14 @@ export function RecorderPage({token, onOpenRecorded}: { token: string; onOpenRec
                 </div>
             </div>
 
+            <dialog ref={discard} className="discard-recording" aria-labelledby="discard-title" aria-describedby="discard-info">
+                <h2 id="discard-title">{snap.state==='review'?'Удалить запись?':'Остановить и удалить запись?'}</h2>
+                <p id="discard-info" className="muted">Аудио и все отметки будут удалены с этого устройства. Восстановить их не получится</p>
+                <div className="rec-controls">
+                    <button onClick={()=>discard.current?.close()}>Оставить</button>
+                    <button className="solid" onClick={confirmDiscard}>Удалить запись</button>
+                </div>
+            </dialog>
             <div className="line-actions" style={{justifyContent: 'center', marginTop: '1rem'}}>
                 <button className="ghost" onClick={() => navigate('/app/conversations')}>К моим разговорам</button>
             </div>

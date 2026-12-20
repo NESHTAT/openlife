@@ -4501,6 +4501,15 @@ h1, h2, h3, h4, p {
     background:var(--ink); color:var(--surface);
 }
 .record-room .rec-footnote .rec-controls { margin-top:.75rem; }
+.discard-recording {
+    margin:auto; width:min(25rem,calc(100vw - 2rem)); padding:1.5rem;
+    background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:var(--radius-lg);
+}
+.discard-recording::backdrop { background:rgb(0 0 0 / 32%); }
+.discard-recording h2 { font-size:1.25rem; letter-spacing:-.03em; margin:0; }
+.discard-recording p { margin:.6rem 0 1.4rem; line-height:1.5; font-size:.94rem; }
+.discard-recording .rec-controls { justify-content:flex-end; gap:.5rem; }
+.discard-recording button { min-height:44px; }
 .record-room .rec-footnote { border-top:1px solid var(--border); padding-top:1rem;text-align:center;font-size:.81rem; }
 .settings-page { max-width:62rem; }
 .settings-page .settings-stack { grid-template-columns:clamp(13rem,20vw,15rem) minmax(0,1fr); align-items:start; gap:clamp(1rem,3vw,2rem); }
