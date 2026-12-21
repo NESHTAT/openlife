@@ -296,13 +296,13 @@ def open_promises(
             .order_by(None)
             .order_by(Memory.observed_at.asc(), seg.id)
         )
-    require_match = for_reminders or active_only or due in {"overdue", "today", "plan"}
     items = []
     for row in session.execute(query.execution_options(yield_per=100)):
         text = promise_text(row.text)
         if not text or row.assignee or INJECTION.search(row.text):
             continue
-        if require_match and row.task_id and row.description != text:
+        # A repurposed task no longer describes this promise, including in the unfiltered list.
+        if row.task_id and row.description != text:
             continue
         if offset:
             offset -= 1
@@ -317,7 +317,7 @@ def open_promises(
                 "title": row.title or "Разговор",
                 "observed_at": row.observed_at,
                 "version": row.version,
-                "task_id": row.task_id if row.description == text else None,
+                "task_id": row.task_id,
                 "text": text,
                 "recipient": promise_recipient(
                     text, row.edited if row.edited is not None else row.roster or []

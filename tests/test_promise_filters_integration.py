@@ -99,7 +99,10 @@ def test_active_promises_follow_current_task_and_local_deadline(monkeypatch):
     assert positions(due="overdue") == []
     assert positions(due="today", since=now.isoformat()) == []
     ordinary = positions()
-    assert 2 in ordinary and not {3, 4, 5, 8, 9}.intersection(ordinary)
+    assert 2 in ordinary and not {3, 4, 5, 6, 8, 9}.intersection(ordinary)
+    with Session(engine()) as db, db.begin():
+        db.query(Task).filter_by(segment_id=ids[6]).update({"deadline": None})
+    assert positions(due="undated") == [7]
     assert positions(active_only=True, limit=1, offset=1) == [1]
     assert positions(active_only=True, since=spoken.isoformat()) == [0, 1, 7]
     assert positions(active_only=True, until=spoken.isoformat()) == []
