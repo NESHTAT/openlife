@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-search = ["onnxruntime>=1.22,<2", "tokenizers>=0.21,<0.24"]
+search = ["onnxruntime>=1.22,<2", "tokenizers>=1.0.0,<1.1"]
 intelligence = [
     "numpy>=1.26,<3",
     "sherpa-onnx==2.0.3",
