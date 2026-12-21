@@ -52,28 +52,28 @@
     --secondary: #b7b7ba;
     --blue: white;
     display: grid;
-    grid-template-columns: 1.06fr 1fr 1fr;
+    grid-template-columns: repeat(3,minmax(0,1fr));
     gap: 24px;
-    padding-block: var(--space) 32px;
+    padding-block: clamp(32px,4vw,56px) 32px;
     background: #111;
     box-shadow: 0 0 0 100vmax #111;
     clip-path: inset(0 -100vmax);
     color: #fafafa;
 }
 .site-install p { color: var(--secondary); font: 400 15px/1.55 var(--font); text-wrap: pretty; }
-.install-intro { padding-right: 20px; }
+.install-intro { grid-column: 1/-1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .install-intro > svg { display: block; padding: 8px; border-radius: 15px; background: white; color: #111; }
 .mini-site .install-intro h2 {
-    font: 530 clamp(42px,4.4vw,64px)/1.02 var(--font);
+    font: 530 clamp(32px,4vw,48px)/1.08 var(--font);
     letter-spacing: -.055em;
-    margin: 28px 0 20px;
+    margin: 0 auto 0 0;
 }
-.install-intro p { font-size: 17px; max-width: 20em; }
-.install-intro a { min-height: 44px; margin-top: 12px; color: var(--secondary); font-size: 14px; }
+.install-intro a { min-height: 44px; color: var(--secondary); font-size: 14px; }
 .install-card {
     display: flex;
     flex-direction: column;
     min-width: 0;
+    overflow-wrap: anywhere;
     background: #1c1c1c;
     border: 1px solid #ffffff14;
     border-radius: 24px;
@@ -83,6 +83,7 @@
 .install-card p { margin: 12px 0 24px; }
 .mini-site .install-action {
     justify-content: center;
+    text-align: center;
     min-height: 48px;
     padding: 8px 12px;
     color: white;
@@ -104,11 +105,13 @@
     color: #d3d3d3;
     font-size: 15px;
 }
-.install-others svg { transition: transform .18s ease; }
-.install-others a:hover svg { transform: translateY(2px); }
+.install-others svg { flex-shrink: 0; transition: transform .18s ease; }
+.install-desktop .install-others a:hover svg { transform: translateY(2px); }
+.install-server .install-others { padding-top: 20px; }
+.install-server .install-others a:hover svg { transform: translateX(2px); }
 .install-checksum { min-height: 44px; font-size: 13px; color: var(--secondary); border-top: 1px solid var(--line); }
-.install-browser img { margin: auto; background: white; border-radius: 12px; }
-.install-browser img + .install-action { margin-top: 24px; }
+.install-browser img { margin: 16px auto 0; background: white; border-radius: 12px; }
+.install-browser .install-action:last-child { margin-top: 12px; }
 .mini-site .site-install :focus-visible { outline-color: #fafafa; }
 .install-guide { grid-column: 1/-1; }
 .install-guide > div { max-width: 680px; padding-block: 12px; }
@@ -130,18 +133,14 @@
 .install-guide summary:hover { color: white; }
 .install-guide .site-code button { color: white; }
 @media (max-width: 1030px) {
-    .mini-site .site-install { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }
-    .install-intro { grid-column: 1/-1; padding: 0 0 12px; }
-    .install-intro br { display: none; }
-    .install-intro p { max-width: 34em; }
-}
-@media (max-width: 680px) {
-    .mini-site .site-install { grid-template-columns: minmax(0,1fr); padding-bottom: 16px; }
-    .mini-site .install-intro h2 { font-size: clamp(33px,8.5vw,44px); margin: 20px 0 12px; }
-    .install-intro > svg { width: 46px; height: 46px; border-radius: 12px; }
-    .install-intro p { font-size: 16px; }
-    .install-intro a { margin-top: 4px; }
+    .mini-site .site-install { gap: 16px; }
     .install-card h3 { font-size: 23px; }
+}
+@media (max-width: 880px) {
+    .mini-site .site-install { grid-template-columns: minmax(0,1fr); padding-bottom: 16px; }
+    .install-intro { gap: 0 10px; }
+    .mini-site .install-intro h2 { font-size: clamp(24px,6.8vw,32px); }
+    .install-intro > svg { width: 38px; height: 38px; border-radius: 12px; }
     .install-card p { margin: 8px 0 18px; }
     .install-card { border-radius: 18px; padding: 20px; }
 }
