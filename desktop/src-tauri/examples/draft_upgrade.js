@@ -87,14 +87,20 @@ async function probe(){
         stage('bytes')
         const bytes=new Uint8Array(await preview.arrayBuffer())
         if(bytes.length!==wave.length||!bytes.every((v,i)=>v===wave[i]))throw Error()
-        stage('playback')
+        stage('media ready')
         const player=document.querySelector('audio[controls]')
         player.muted=true
-        await wait(()=>player.readyState>=1)
+        await wait(()=>player.readyState>=2)
+        stage('seek')
         document.querySelectorAll('.rec-review-marks button')[1].click()
-        if(Math.abs(player.currentTime-1)>.05)throw Error()
-        await player.play()
-        await wait(()=>player.currentTime>1.05)
+        await wait(()=>!player.seeking && Math.abs(player.currentTime-1)<=.05)
+        stage('playback')
+        let failed=false
+        player.play().catch(()=>{failed=true})
+        await wait(()=>{
+            if(failed || player.error)throw Error()
+            return player.currentTime>1.05
+        })
         player.pause()
         stage('defer')
         button('Оставить на потом').click()

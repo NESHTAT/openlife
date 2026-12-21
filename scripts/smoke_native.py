@@ -69,6 +69,12 @@ def launch(command, state, port=0):
                 raise RuntimeError("Desktop exited unsuccessfully")
 
 
+def check_versions(previous, current):
+    config = Path(__file__).resolve().parents[1] / "desktop/src-tauri/tauri.conf.json"
+    assert current == json.loads(config.read_bytes())["version"]
+    assert tuple(map(int, previous.split("."))) < tuple(map(int, current.split(".")))
+
+
 def check_draft_upgrade(probe, old, new, protect):
     """Keep the origin, account, and WebView store across two separate processes."""
     if sys.platform == "darwin" and int(platform.mac_ver()[0].split(".")[0]) < 14:
@@ -83,13 +89,16 @@ def check_draft_upgrade(probe, old, new, protect):
             port = 0
 
             def window(action, token=None):
-                subprocess.run(
+                result = subprocess.run(
                     [str(probe.resolve()), str(port), action, mode, profile, str(root / "webview")],
                     input=json.dumps({"token": token}),
+                    stdout=subprocess.PIPE,
                     text=True,
                     timeout=120,
-                    check=True,
                 )
+                stages = [line for line in result.stdout.splitlines() if line.startswith("Draft probe: ")]
+                if result.returncode or (action != "clean" and "Draft probe: OK" not in stages):
+                    raise RuntimeError(f"WebView {mode} {action} failed: {stages[-1:]}")
 
             try:
                 for action, binary, auth in (("write", old, "register"), ("read", new, "login")):
@@ -97,6 +106,11 @@ def check_draft_upgrade(probe, old, new, protect):
                         port = c.base_url.port
                         token = c.post(f"/api/v1/auth/{auth}", json=credentials).raise_for_status().json()
                         c.headers["Authorization"] = "Bearer " + token["access_token"]
+                        version = c.get("/api/v2/desktop/updates").raise_for_status().json()["current"]
+                        if action == "write":
+                            previous_version = version
+                        else:
+                            check_versions(previous_version, version)
                         if mode == "keychain" and action == "write":
                             result = c.post("/api/v2/desktop/protection").raise_for_status().json()
                             assert result["state"] == "enabled"
@@ -223,9 +237,7 @@ def check(command, state, audio, expect_speech, dialog=False, hour=False, previo
         transcript = c.get(f"/api/v1/recordings/{rid}/transcript").raise_for_status().json()
         if previous:
             current = c.get(updates).raise_for_status().json()
-            config = Path(__file__).resolve().parents[1] / "desktop/src-tauri/tauri.conf.json"
-            assert current["current"] == json.loads(config.read_bytes())["version"]
-            assert current["current"] != info["current"]
+            check_versions(info["current"], current["current"])
             assert not current["automatic"]
             assert c.get("/api/v1/settings/profile").raise_for_status().json()["id"] == owner
             assert c.get("/api/v2/asr/config").raise_for_status().json()["enabled"]
