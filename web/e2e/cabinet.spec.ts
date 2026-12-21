@@ -947,6 +947,61 @@ test('на телефоне дополнительные разделы дост
   await expect(page.getByRole('button',{name:'Предыдущий день'})).toBeEnabled()
 })
 
+for (const scenario of [
+  {question:'Что я просрочила?',due:'overdue',deadline:'2026-03-14'},
+  {question:'Что я ещё не выполнил?',due:'all',active:true},
+  {question:'Какие обещания я еще не выполнила?',due:'all',active:true,empty:true},
+  {question:'Что я обещала на сегодня?',due:'today',deadline:'2026-03-15'},
+  {question:'Что я обещал сделать на сегодня?',due:'today',deadline:'2026-03-15'},
+  {question:'Что я пообещал на сегодня?',due:'today',deadline:'2026-03-15'},
+  {question:'Что я обещал сегодня?',due:'all',recordedToday:true},
+  {question:'Какие у меня невыполненные обещания сегодня?',due:'all',active:true,recordedToday:true},
+]) {
+  test(`обещания без модели: ${scenario.question}`,async ({page})=>{
+    const calls = await fixture(page)
+    await page.clock.setFixedTime(new Date('2026-03-15T12:00:00Z'))
+    const requests:URLSearchParams[] = []
+    const item = {recording_id:id,segment_id:'x',start:2,observed_at:date,
+      text:'Я отправлю макет',status:'accepted',title:'План команды',deadline:scenario.deadline ?? null}
+    await page.route('**/api/v2/memory/commitments?*',route=>{
+      expect(route.request().method()).toBe('GET')
+      requests.push(new URL(route.request().url()).searchParams)
+      return route.fulfill({json:{items:scenario.empty?[]:[item],truncated:false}})
+    })
+    await page.goto(origin+'/app/ask')
+    const local = await page.evaluate(()=>{
+      const start = new Date()
+      start.setHours(0,0,0,0)
+      const end = new Date(start)
+      end.setDate(end.getDate()+1)
+      return {tz:Intl.DateTimeFormat().resolvedOptions().timeZone,since:start.toISOString(),until:end.toISOString()}
+    })
+    const input = page.getByLabel('Вопрос по разговорам')
+    await input.fill(scenario.question)
+    await input.press('Enter')
+    const reply = page.locator('.ask-reply')
+    if (scenario.empty) {
+      await expect(reply).toContainText('не нашёл принятых или взятых в работу обещаний без отметки о выполнении')
+      await expect(page.getByRole('link',{name:'Открыть разговоры',exact:true})).toHaveAttribute('href','/app/conversations')
+    } else {
+      if (scenario.active) await expect(reply).toContainText('без отметки о выполнении')
+      const source = page.getByRole('link',{name:/Я отправлю макет/})
+      await expect(source).toHaveAttribute('href',`/app/conversations/${id}?tab=transcript&t=2`)
+      if (scenario.deadline) await expect(source).toContainText(`срок ${scenario.deadline.split('-').reverse().join('.')}`)
+      const name = scenario.active?'Открыть все обещания':'Открыть обещания'
+      await expect(page.getByRole('link',{name,exact:true})).toHaveAttribute('href',`/app/tasks?view=promises&due=${scenario.due}`)
+    }
+    expect(requests).toHaveLength(1)
+    const [params] = requests
+    expect(params.get('tz')).toBe(local.tz)
+    expect(params.get('due')).toBe(scenario.due)
+    expect(params.get('active_only')).toBe(scenario.active?'true':null)
+    expect(params.get('since')).toBe(scenario.recordedToday?local.since:null)
+    expect(params.get('until')).toBe(scenario.recordedToday?local.until:null)
+    expect(calls).not.toContain('/v2/chat')
+  })
+}
+
 test('обещания на телефоне: от вопроса к срокам и исходной реплике', async ({page}) => {
   const calls = await fixture(page)
   await page.setViewportSize({width:320,height:740})
