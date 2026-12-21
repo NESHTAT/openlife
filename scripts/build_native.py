@@ -45,12 +45,16 @@ def fetch(path, url, expected):
         raise ValueError(f"{path.name}: checksum mismatch")
 
 
-def model_files(archive, dest):
-    fetch(
-        archive,
-        f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{WHISPER}.tar.bz2",
-        MODEL_SHA,
-    )
+def model_files(archive, dest, *, offline=False):
+    if offline:
+        if digest(archive) != MODEL_SHA:
+            raise ValueError("Local Whisper archive: checksum mismatch")
+    else:
+        fetch(
+            archive,
+            f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{WHISPER}.tar.bz2",
+            MODEL_SHA,
+        )
     dest.mkdir()
     names = {"tiny-encoder.int8.onnx", "tiny-decoder.int8.onnx", "tiny-tokens.txt"}
     with tarfile.open(archive, "r:bz2") as bundle:
@@ -296,11 +300,20 @@ def package(work, folder, out, speech, public):
     print(result.name)
 
 
-def build():
+def build(*, output=None, entry=ROOT / "scripts/native_entry.py"):
+    out = ROOT / "dist/native" if output is None else Path(output).resolve()
+    if output is None and entry != ROOT / "scripts/native_entry.py":
+        raise ValueError("Test entry requires an isolated output directory")
     parser = argparse.ArgumentParser()
     parser.add_argument("--weights", type=Path)
     parser.add_argument("--synthetic-speech", type=Path)
     args = parser.parse_args()
+    if output is not None and (not args.weights or not args.weights.is_file()):
+        parser.error("Isolated smoke builds require an existing local --weights archive")
+    if args.weights:
+        args.weights = args.weights.resolve()
+    if args.synthetic_speech:
+        args.synthetic_speech = args.synthetic_speech.resolve()
     public = build_key()
     if public and sys.platform != "darwin" and os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Keyed Windows/Linux installers require verification on a GitHub-hosted runner")
@@ -317,7 +330,6 @@ def build():
             "--example",
             "draft_upgrade",
         )
-    out = ROOT / "dist/native"
     out.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -359,7 +371,7 @@ def build():
             "pytest",
             "--exclude-module",
             "pgserver",
-            ROOT / "scripts/native_entry.py",
+            entry,
         )
         folder = work / "dist/OpenLife"
         runtime = folder / "_internal"
@@ -372,7 +384,7 @@ def build():
         shutil.copytree(
             "migrations", runtime / "migrations", ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
         )
-        model_files(args.weights or work / "tiny.tar.bz2", runtime / "whisper")
+        model_files(args.weights or work / "tiny.tar.bz2", runtime / "whisper", offline=output is not None)
         run(sys.executable, "scripts/free-v1-notices.py", folder / "notices")
         for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "NATIVE.md"):
             shutil.copy(name, folder)
