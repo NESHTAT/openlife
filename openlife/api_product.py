@@ -17,8 +17,9 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import case, delete, func, literal_column, select, update
+from sqlalchemy.orm import aliased
 
-from .agenda import upcoming
+from .agenda import meeting_brief, upcoming
 from .api_activity import owned_activity
 from .auth import DB, Owner
 from .config import model_settings as settings
@@ -205,20 +206,36 @@ def commitments(
     offset: Annotated[int, Query(ge=0)] = 0,
     due: Literal["all", "today", "overdue", "undated"] = "all",
     tz: str = "UTC",
+    active_only: bool = False,
 ):
     """since/until filter the spoken date; due uses the task deadline in the viewer's calendar."""
     today = local_time(tz).date() if due in {"today", "overdue"} else None
-    return open_promises(user, session, since, until, limit, offset=offset, due=due, today=today)
+    return open_promises(
+        user, session, since, until, limit, offset=offset, due=due, today=today, active_only=active_only
+    )
 
 
 def open_promises(
-    user, session, since, until, limit, *, for_reminders=False, offset=0, due="all", today=None
+    user,
+    session,
+    since,
+    until,
+    limit,
+    *,
+    for_reminders=False,
+    offset=0,
+    due="all",
+    today=None,
+    active_only=False,
 ):
     if since and until and since >= until:
         raise HTTPException(422, "invalid_time_range")
     if not can_process(session, user):
         return {"items": [], "truncated": False}
     seg = TranscriptSegment
+    # Keep Meeting local to current_excerpt's subquery rather than auto-correlating it.
+    meeting = aliased(Meeting)
+    active = Task.status.in_(("accepted", "in_progress"))
     query = (
         select(
             seg.id,
@@ -227,9 +244,9 @@ def open_promises(
             seg.text,
             Memory.observed_at,
             Recording.title,
-            Meeting.version,
-            Meeting.info["participants"].label("roster"),
-            Meeting.edits["people"].label("edited"),
+            meeting.version,
+            meeting.info["participants"].label("roster"),
+            meeting.edits["people"].label("edited"),
             Task.id.label("task_id"),
             Task.description,
             Task.assignee,
@@ -239,7 +256,7 @@ def open_promises(
         .select_from(Memory)
         .join(seg, seg.id == Memory.segment_id)
         .join(Recording, Recording.id == seg.recording_id)
-        .outerjoin(Meeting, (Meeting.recording_id == Recording.id) & (Meeting.user_id == user))
+        .outerjoin(meeting, (meeting.recording_id == Recording.id) & (meeting.user_id == user))
         .outerjoin(Task, (Task.segment_id == seg.id) & (Task.user_id == user))
         .where(
             Memory.user_id == user,
@@ -247,15 +264,14 @@ def open_promises(
             seg.user_id == user,
             Recording.user_id == user,
             Recording.status == "ready",
-            Meeting.archived.is_not(True),
-            Meeting.info["transcript_deleted"].astext.is_distinct_from("true"),
+            current_excerpt(user),
             Task.meeting_assignee_id.is_(None),
             seg.tsv.bool_op("@@")(
                 func.to_tsquery(
                     literal_column("'simple'::regconfig"), " | ".join(case_variants(PROMISE_VERBS))
                 )
             ),
-            Task.status.is_(None) | Task.status.in_(("accepted", "in_progress", "suggested")),
+            active if active_only else Task.status.is_(None) | active | (Task.status == "suggested"),
         )
         .order_by(Task.deadline.asc().nulls_last(), Memory.observed_at.desc(), seg.id)
     )
@@ -264,14 +280,11 @@ def open_promises(
     if until:
         query = query.where(Memory.observed_at < until)
     if due == "overdue":
-        query = query.where(Task.deadline < today, Task.status.in_(("accepted", "in_progress")))
+        query = query.where(Task.deadline < today, active)
     elif due == "today":
         query = query.where(Task.deadline == today)
     elif due == "plan":
-        query = query.where(
-            (Task.deadline == today)
-            | ((Task.deadline < today) & Task.status.in_(("accepted", "in_progress")))
-        )
+        query = query.where((Task.deadline == today) | ((Task.deadline < today) & active))
     elif due == "undated":
         query = query.where(Task.deadline.is_(None))
     if for_reminders:
@@ -288,7 +301,8 @@ def open_promises(
         text = promise_text(row.text)
         if not text or row.assignee or INJECTION.search(row.text):
             continue
-        if for_reminders and row.task_id and row.description != text:
+        # A repurposed task no longer describes this promise, including in the unfiltered list.
+        if row.task_id and row.description != text:
             continue
         if offset:
             offset -= 1
@@ -303,7 +317,7 @@ def open_promises(
                 "title": row.title or "Разговор",
                 "observed_at": row.observed_at,
                 "version": row.version,
-                "task_id": row.task_id if row.description == text else None,
+                "task_id": row.task_id,
                 "text": text,
                 "recipient": promise_recipient(
                     text, row.edited if row.edited is not None else row.roster or []
@@ -476,7 +490,10 @@ def connections(kind: Literal["people", "projects"], user: Owner, session: DB, k
         group = groups.get(key)
         if not group or group["kind"] != kind:
             raise HTTPException(404, "not_found")
-        return preparation(session, user, group)
+        history = preparation(session, user, group)
+        if kind == "people":
+            history["brief"] = meeting_brief(history)
+        return history
     return sorted(
         [
             dict(

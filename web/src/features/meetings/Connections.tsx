@@ -1,13 +1,14 @@
-import {useEffect, useState} from 'react'
+import {Fragment, useEffect, useState} from 'react'
 import {ArrowLeft, ArrowRight, Folder, Users} from 'lucide-react'
 import {fmtClock,v2} from '../../api'
 import {navigate,usePath} from '../../router'
 import {PageSkeleton} from '../../motion/Skeleton'
 
-import {Agenda} from './Agenda'
+import {Agenda, MeetingBrief, type Appointment} from './Agenda'
 type Card = {id:string; name:string; organization:string; latest:string; count:number}
 type Point = {recording_id:string; text:string; start:number}
 type Detail = {
+    brief?:Appointment['brief']
     records:{id:string; title:string; date:string}[]
     tasks:(Point & {assignee?:string; deadline?:string})[]
     points:(Point & {tags:string[];previous?:Point})[]
@@ -16,8 +17,42 @@ type Detail = {
 const date = (value:string) => new Date(value).toLocaleDateString('ru-RU',{day:'numeric',month:'short',year:'numeric'})
 const groups = [
     ['change','Возможные изменения'],['decision','Решения и договорённости'],
-    ['promise','Мои открытые обещания'],['question','Вопросы для уточнения'],['related','Связанные разговоры'],
+    ['promise','Открытые обещания'],['question','Вопросы для уточнения'],['related','Связанные разговоры'],
 ]
+
+const pointKey = (p:Point) => JSON.stringify([p.recording_id,p.start,p.text])
+
+function changeChains(rows:Detail['points']):Point[][] {
+    const previous=new Map<string,Point>()
+    const parents=new Set<string>()
+    for (const p of rows) if (p.previous) {
+        previous.set(pointKey(p),p.previous)
+        parents.add(pointKey(p.previous))
+    }
+    const covered=new Set<string>()
+    const chains:Point[][]=[]
+    for (const p of rows) {
+        // Walk each branch independently from its latest wording.
+        if (parents.has(pointKey(p))) continue
+        const chain:Point[]=[]
+        const seen=new Set<string>()
+        let step:Point|undefined=p
+        while (step && !seen.has(pointKey(step))) {
+            chain.push(step)
+            seen.add(pointKey(step))
+            step=previous.get(pointKey(step))
+        }
+        if (step) continue
+        chains.push(chain.reverse())
+        for (const key of seen) covered.add(key)
+    }
+    // Cycles and branches leading into them have no reliable chronology.
+    for (const p of rows) if (!covered.has(pointKey(p))) {
+        chains.push([p])
+        covered.add(pointKey(p))
+    }
+    return chains
+}
 
 export default function Connections({token,kind}:{token:string; kind:'people'|'projects'}) {
     const human = kind === 'people'
@@ -73,15 +108,18 @@ export default function Connections({token,kind}:{token:string; kind:'people'|'p
             <p>Последний разговор · {date(current.latest)}</p>
             <a href={`/app/ask?connection=${key}`}>Спросить по этим разговорам <ArrowRight size={15}/></a>
         </div>
+        {human && <MeetingBrief shared={detail.brief}/>}
         {!!detail.tasks.length && <section><h2>Поручения в работе</h2>
             {detail.tasks.map((t,i)=>source(t,i,[t.assignee,t.deadline && `до ${date(t.deadline+'T12:00')}`].filter(Boolean).join(' · ')))}</section>}
         {groups.map(([tag,title])=>{
             const rows=detail.points.filter(p=>p.tags.includes(tag))
-            return rows.length>0 && <section key={tag}><h2>{title}</h2>{rows.map((p,i)=>
-                (tag==='change'||tag==='related') && p.previous ? <div className="prep" key={i}>
-                    <small>Ранее по теме</small>{source(p.previous,0)}
-                    <small>Позже</small>{source(p,1)}
-                </div> : source(p,i))}</section>
+            const chains=tag==='change' ? changeChains(rows) : rows.map(p=>tag==='related' && p.previous ? [p.previous,p] : [p])
+            return chains.length>0 && <section key={tag}><h2>{title}</h2>{chains.map((chain,i)=>
+                chain.length>1 ? <div className="prep" key={i}>
+                    {chain.map((p,j)=><Fragment key={j}>
+                        <small>{j===0?'Ранее по теме':j===chain.length-1?'Позже':'Затем'}</small>{source(p,j)}
+                    </Fragment>)}
+                </div> : source(chain[0],i))}</section>
         })}
         {detail.truncated && <small>Показаны до 100 реплик и 50 поручений</small>}
         <section><h2>История встреч</h2>{detail.records.map(r=><a key={r.id} className="connection-source" href={`/app/conversations/${r.id}`}>{r.title}<small>{date(r.date)}</small></a>)}</section>

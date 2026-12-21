@@ -97,20 +97,20 @@ def previous_server(work):
     assets = {
         "darwin": (
             "OpenLife-macOS-arm64.dmg",
-            "acc8ecd1961ba262341dde45a2e35bb26d183363efb3b92c967e979802e288bb",
+            "bf1a6ed4230d1a6940cb3a0e8aa1e57c08a84786f8f67501f8cf19bcb44345f6",
         ),
         "win32": (
             "OpenLife-Windows-x64.exe",
-            "c61912fad1732ba99d28c53400efba0a482860e048bb05241683c1ab40e53119",
+            "39fbf8e4c39bde5b6392d51d27fb9eec8fd89f5a5fbc41f3a924d6c9980d0b96",
         ),
         "linux": (
             "OpenLife-Linux-x64.AppImage",
-            "65884d0889c30b3bab906ee4c5b2a66b696658043a7cea9e1abc43488caa5da1",
+            "c14ba18014eb94dfd1939a5269629b71cba836f2bcb9409ab431da81f4a775e0",
         ),
     }
     name, checksum = assets[sys.platform]
     installer = work.resolve() / name
-    fetch(installer, f"https://github.com/NESHTAT/openlife/releases/download/v0.9.0/{name}", checksum)
+    fetch(installer, f"https://github.com/NESHTAT/openlife/releases/download/v0.10.0/{name}", checksum)
     if sys.platform == "darwin":
         mount = work.resolve() / "previous"
         run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, installer)

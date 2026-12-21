@@ -2,7 +2,8 @@ import {readFile} from 'node:fs/promises'
 import {expect, test, type Page} from '@playwright/test'
 
 const origin = process.env.OPENLIFE_E2E_URL ?? 'http://127.0.0.1:8080'
-test.use({launchOptions:{args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']},permissions:['microphone']})
+// Drive Web Audio on Chromium's virtual sink even when the host output is unavailable.
+test.use({launchOptions:{args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--disable-audio-output']},permissions:['microphone']})
 
 // Desktop permits blob playback and downloads, but blocks fetch(blob:) by CSP.
 async function downloadAudio(page:Page) {

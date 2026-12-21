@@ -261,9 +261,15 @@ def test_ask_across_confirmed_conversations(monkeypatch):
     for kind in ("projects", "people"):
         cards = client.get(root + kind, headers=auth).json()
         assert len(cards) == 1 and cards[0]["count"] == 2
+        assert "brief" not in cards[0]
         path = root + kind + "?key=" + cards[0]["id"]
         assert client.get(path, headers=other).status_code == 404
         detail = client.get(path, headers=auth).json()
+        if kind == "people":
+            person_path = path
+            person_brief = detail["brief"]
+        else:
+            assert "brief" not in detail
         assert len(detail["tasks"]) == 1 and "секретная" not in str(detail)
         change = next(p for p in detail["points"] if "change" in p["tags"])
         assert "в мае" in change["previous"]["text"]
@@ -277,6 +283,7 @@ def test_ask_across_confirmed_conversations(monkeypatch):
         "connection": cards[0]["id"],
     }
     brief = client.post(calendar, headers=auth, json={"events": [event]}).json()[0]["brief"]
+    assert person_brief == brief
     by_kind = {item["kind"]: item for item in brief}
     change = by_kind["change"]
     assert "июнь" in change["text"] and "в мае" in change["previous"]["text"]
@@ -345,6 +352,7 @@ def test_ask_across_confirmed_conversations(monkeypatch):
     assert client.delete(f"/api/v1/recordings/{confirmed[0][0]}", headers=auth).status_code == 204
     current = client.get(calendar, headers=auth).json()[0]["brief"]
     assert "Встреча 0" not in str(current) and "Когда открытие выставки?" not in str(current)
+    assert client.get(person_path, headers=auth).json()["brief"] == current
     assert client.get(history, headers=auth).json() == []
     assert client.post("/api/v2/chat", headers=auth, json=follow).json()["kind"] == "grounded"
     assert client.delete(history, headers=auth).status_code == 204
@@ -366,6 +374,25 @@ def test_ask_across_confirmed_conversations(monkeypatch):
     assert client.post("/api/v2/chat/dictation", headers=auth, content=b"").status_code == 403
     # Only the second meeting remains. Two confirmed project names are ambiguous.
     from openlife.meetings.models import Meeting
+
+    # A delegated task remains part of the shared meeting, but isn't my own promise.
+    task_rid, task_sid, promise = confirmed[-1]
+    with Session(engine()) as session, session.begin():
+        task = session.scalars(select(Task).where(Task.segment_id == task_sid)).one()
+        task_id = task.id
+        task.meeting_assignee_id = uuid4()
+    person = client.get(person_path, headers=auth).json()
+    assert any(p["kind"] == "task" and p["text"] == promise for p in person["brief"])
+    assert not any("promise" in p["tags"] for p in person["points"])
+    with Session(engine()) as session, session.begin():
+        session.get_one(Task, task_id).status = "done"
+    assert promise not in str(client.get(person_path, headers=auth).json()["brief"])
+    with Session(engine()) as session, session.begin():
+        session.get_one(Task, task_id).status = "in_progress"
+        session.get_one(Meeting, task_rid).edits = {f"s:{task_sid}": [{"text": "Исправлено"}]}
+    person = client.get(person_path, headers=auth).json()
+    assert not person["tasks"] and promise not in str(person["brief"])
+    assert promise not in str(client.get(calendar, headers=auth).json()[0]["brief"])
 
     rid, sid, _ = confirmed[-2]
     with Session(engine()) as session, session.begin():

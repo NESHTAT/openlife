@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from . import free
 from .config import model_settings as settings
 from .db import engine
+from .decision_intent import history_intent
 from .extract import promise_text
 from .intelligence import NEGATION, opposition_key, words
 from .llm import ProviderError, Usage, completions
@@ -454,6 +455,100 @@ def chat_allowed(user: UUID) -> bool:
         return allowed(session, user)
 
 
+def history_request(body):
+    if body.connection and not meeting_count(body.query) and not DEADLINE_QUERY.search(body.query):
+        return history_intent(body.query)
+
+
+_CAUSE = re.compile(r"\b(?:из[-‑]за|потому что|так как|по причине|в связи с)\s+(?=\w)", re.I)
+
+
+def consistent_history(path, group, ambiguous):
+    """A suggested link in a card is not enough to assert a shared decision in chat."""
+    from .connections import decision_topics
+
+    subjects = []
+    for point in path:
+        subject, names, _ = decision_topics(_CAUSE.split(point["text"], maxsplit=1)[0])
+        if group["kind"] == "projects":
+            if names and names != {group["name"].casefold()}:
+                return False
+            if not names and point["recording_id"] in ambiguous:
+                return False
+        subjects.append(subject)
+    # Require lexical evidence across the entire chain. A neutral middle turn
+    # cannot bridge two different qualifiers of the same subject.
+    return len(subjects) == 1 or (
+        bool(set.intersection(*subjects))
+        and all(a <= b or b <= a for i, a in enumerate(subjects) for b in subjects[:i])
+    )
+
+
+def history_sources(session, user, body, group, groups):
+    from .connections import decision_graph
+
+    records = {
+        rid: record
+        for rid, record in group["records"].items()
+        if (not body.recording_id or body.recording_id == rid)
+        and (not body.since or record["date"] >= body.since)
+        and (not body.until or record["date"] < body.until)
+    }
+    if not records:
+        return []
+    ambiguous = {
+        rid
+        for other in groups.values()
+        if other["kind"] == "projects" and other["id"] != group["id"]
+        for rid in other["records"]
+        if rid in records
+    }
+    points, segments, changes = decision_graph(session, user, {**group, "records": records})
+    parents = set(changes.values())
+    intent, subject = history_request(body)
+    if not subject and body.previous_questions:
+        previous = body.previous_questions[-1]
+        parsed = history_intent(previous)
+        subject = parsed[1] if parsed else previous
+    topic = {word[:5] for word in terms(subject)}
+    if subject and not topic:
+        return []
+    matches = []
+    for head, point in enumerate(points):
+        if head in parents or not ({"decision", "change"} & set(point["tags"])):
+            continue
+        path = [head]
+        while path[-1] in changes:
+            path.append(changes[path[-1]])
+        if not consistent_history([points[i] for i in path], group, ambiguous):
+            continue
+        if topic and not topic.issubset({w[:5] for w in words(point["text"])}):
+            continue
+        stage = decision_stage(point["text"])
+        if stage not in {"move", "decision", "confirmation", "cancel"}:
+            continue
+        if intent == "reason":
+            if head not in changes:
+                continue
+            action = re.search(r"\b(отменили|перенесли)\b", body.query, re.I)
+            if action and stage != ("cancel" if action[1].casefold() == "отменили" else "move"):
+                continue
+        matches.append(path)
+    # Never choose arbitrarily between different decisions or branches.
+    if len(matches) != 1:
+        return []
+    return [source(segments[i]) for i in reversed(matches[0])]
+
+
+def history_answer(intent, claims):
+    latest = claims[-1].text
+    if intent == "reason":
+        if not _CAUSE.search(latest):
+            return "В последней реплике об изменении явную причину не нашёл"
+        return f"Об изменении сказано так: «{latest}»"
+    return f"Последняя формулировка по теме: «{latest}»"
+
+
 def prepare(user: UUID, body: ChatQuery):
     with Session(engine()) as session:
         lock_user(session, user)
@@ -463,9 +558,12 @@ def prepare(user: UUID, body: ChatQuery):
         if body.connection:
             from .connections import directory
 
-            group = directory(session, user).get(body.connection)
+            groups = directory(session, user)
+            group = groups.get(body.connection)
             if not group:
                 return []
+            if history_request(body):
+                return history_sources(session, user, body, group, groups)
             scope = list(group["records"])
         count = meeting_count(body.query)
         query = body.search_text()
@@ -683,7 +781,10 @@ async def run_chat(
     usage = None
     answer = None
     dated = dated_sources(body.query, sources)
-    if meeting_count(body.query) and DEADLINE_QUERY.search(body.query):
+    intent = history_request(body)
+    if intent:
+        claims = [Claim(text=s.quote, source=s, stage=decision_stage(s.quote)) for s in sources]
+    elif meeting_count(body.query) and DEADLINE_QUERY.search(body.query):
         claims = [Claim(text=s.quote, source=s, stage=decision_stage(s.quote)) for s in sources]
     elif dated:
         claims = [Claim(text=s.quote, source=s, stage=decision_stage(s.quote)) for s in dated]
@@ -743,7 +844,12 @@ async def run_chat(
     if not current or len(current) != len(claims):
         answer = None
     count = meeting_count(body.query)
-    if current and dated and not count:
+    if intent:
+        if len(current) != len(claims):
+            return Result(kind="insufficient", mode=body.mode)
+        current = current[-min(body.limit, 8) :]
+        answer = history_answer(intent[0], current)
+    elif current and dated and not count:
         current.sort(key=lambda c: (c.recorded_at, c.source.start))
         answer = deadline_summary(current)
         if not answer:

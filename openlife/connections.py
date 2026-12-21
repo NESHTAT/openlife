@@ -11,7 +11,7 @@ from .extract import promise_text
 from .local_search import LocalSearch
 from .meetings.domain import person_name
 from .meetings.models import Meeting
-from .memory_v2 import INJECTION
+from .memory_v2 import INJECTION, current_excerpt
 from .models import Memory, Recording, Task, TranscriptSegment
 from .models_v2 import Insight, Speaker
 from .privacy import can_process
@@ -28,6 +28,47 @@ def possible_change(text):
     return bool(
         CHANGE.search(text) and "?" not in text and not re.search(r"\b(?:если|возможно|не)\b", text, re.I)
     )
+
+
+_CALENDAR = re.compile(
+    r"понедельник|вторник|сред[ауыое]|четверг|пятниц|суббот|воскресень|"
+    r"январ|феврал|март[аеу]|апрел|август|сентябр|октябр|ноябр|декабр|недел|месяц"
+)
+_CONTEXT = (
+    "проект",
+    "встреч",
+    "перенес",
+    "решил",
+    "договорил",
+    "согласовал",
+    "утвердил",
+    "отправ",
+    "клиент",
+    "заказчик",
+    "провести",
+    "обсудить",
+    "подтвердил",
+)
+
+
+def decision_topics(text):
+    """Dates and change verbs are not evidence that two decisions concern the same thing."""
+    project_names = {
+        " ".join(next(part for part in match.groups() if part).casefold().split())
+        for match in PROJECT.finditer(text)
+    }
+    terms = []
+    for word in re.findall(r"[а-яёa-z]{5,}", PROJECT.sub(" ", text).casefold()):
+        if CHANGE.fullmatch(word) or _CALENDAR.match(word):
+            continue
+        if word.startswith(_CONTEXT):
+            continue
+        if word not in {"сегодня", "завтра", "теперь", "запустить", "подтвердили"}:
+            terms.append(word[:5])
+    # A decision about the project itself may not name a more specific deliverable.
+    if not terms and len(project_names) == 1:
+        terms.append("project:" + next(iter(project_names)))
+    return set(terms), project_names, terms[0] if terms else None
 
 
 def directory(db, user):
@@ -84,6 +125,7 @@ def directory(db, user):
                 TranscriptSegment.user_id == user,
                 Memory.user_id == user,
                 Memory.evidence == "asr_excerpt",
+                current_excerpt(user),
                 TranscriptSegment.text.ilike("%проект%"),
             )
         ):
@@ -93,8 +135,8 @@ def directory(db, user):
     return groups
 
 
-def preparation(db, user, group):
-    records = sorted(group["records"].values(), key=lambda r: r["date"], reverse=True)
+def decision_graph(db, user, group):
+    """Keep segment identity and change edges internal; related mentions are not changes."""
     seg = TranscriptSegment
     labels = defaultdict(set)
     for sid, kind, value in db.execute(
@@ -110,10 +152,19 @@ def preparation(db, user, group):
     ):
         labels[sid].add((kind, value))
     points = []
+    segments = []
+    changes = {}
     vectors = {}
     extra = 0
-    for row, status, assignee, vector, model in db.execute(
-        select(seg, Task.status, Task.assignee, Memory.embedding, Memory.embedding_model)
+    for row, status, assignee, meeting_assignee_id, vector, model in db.execute(
+        select(
+            seg,
+            Task.status,
+            Task.assignee,
+            Task.meeting_assignee_id,
+            Memory.embedding,
+            Memory.embedding_model,
+        )
         .join(Memory, Memory.segment_id == seg.id)
         .join(Recording, Recording.id == seg.recording_id)
         .outerjoin(Task, (Task.segment_id == seg.id) & (Task.user_id == user))
@@ -122,6 +173,7 @@ def preparation(db, user, group):
             seg.user_id == user,
             Memory.user_id == user,
             Memory.evidence == "asr_excerpt",
+            current_excerpt(user),
         )
         .order_by(Recording.recorded_at.desc(), seg.position.desc(), seg.id)
         .execution_options(yield_per=128)
@@ -136,7 +188,12 @@ def preparation(db, user, group):
             tags.append("change")
         if "open_question" in kinds:
             tags.append("question")
-        if promise_text(row.text) and status not in {"done", "dismissed", "cancelled"} and not assignee:
+        if (
+            promise_text(row.text)
+            and status not in {"done", "dismissed", "cancelled"}
+            and not assignee
+            and meeting_assignee_id is None
+        ):
             tags.append("promise")
         if tags or (extra < 50 and model == LocalSearch.name and vector is not None and len(row.text) >= 20):
             if not tags:
@@ -144,31 +201,67 @@ def preparation(db, user, group):
             if model == LocalSearch.name and vector is not None:
                 vectors[len(points)] = vector
             points.append(dict(recording_id=row.recording_id, start=row.start, text=row.text, tags=tags))
+            segments.append(row)
         if len(points) - extra > 100:
             break
-
-    # Keep both sources when a later change mentions the same subject.
-    def subjects(value):
-        return {
-            word[:5]
-            for word in re.findall(r"[а-яёa-z]{5,}", value.casefold())
-            if word
-            not in {"решили", "договорились", "проект", "сегодня", "завтра", "теперь", "вместо", "встреча"}
-        }
 
     def negated(text):
         return bool(re.search(r"\b(?:не|нет|отмена|нельзя)\b", text, re.I))
 
-    topic_words = [subjects(p["text"]) for p in points]
-    for i, point in enumerate(points):
-        terms = topic_words[i]
+    topics = [decision_topics(p["text"]) for p in points]
+    dates = [group["records"][p["recording_id"]]["date"] for p in points]
+    lineage = [names for _, names, _ in topics]
+    history = [terms for terms, _, _ in topics]
+
+    def same_subject(i, j):
+        # A shared qualifier at the end of both phrases (e.g. the recipient)
+        # is too weak when the leading subjects are different.
+        shared = topics[i][0] & topics[j][0]
+        return len(shared) >= 2 or topics[i][2] in shared or topics[j][2] in shared
+
+    def compatible(i, j):
+        if points[i]["recording_id"] != points[j]["recording_id"] and dates[i] == dates[j]:
+            return False
+        names, other = lineage[i], lineage[j]
+        return not names or not other or names == other
+
+    def link_change(i, j):
+        changes[i] = j
+        points[i]["previous"] = {k: points[j][k] for k in ("recording_id", "start", "text")}
+        # A follow-up without a project name must not bridge unrelated projects.
+        lineage[i] = lineage[i] or lineage[j]
+        history[i] = topics[i][0] | history[j]
+
+    # Resolve older links first. Only extend a change if it leads back to a decision.
+    for i in reversed(range(len(points))):
+        point = points[i]
+        terms = topics[i][0]
+        if "change" in point["tags"]:
+            candidates = (
+                j
+                for j in range(i + 1, len(points))
+                if point["text"] != points[j]["text"]
+                and compatible(i, j)
+                and (
+                    "decision" in points[j]["tags"]
+                    or ("change" in points[j]["tags"] and "previous" in points[j])
+                )
+                and same_subject(i, j)
+            )
+            # Rows are newest first, so ties keep the most recent wording.
+            best = max(candidates, key=lambda j: len(terms & history[j]), default=None)
+            if best is not None:
+                link_change(i, best)
+                continue
         for j, earlier in enumerate(points[i + 1 :], i + 1):
+            if point["text"] == earlier["text"] or not compatible(i, j):
+                continue
             similarity = math.sumprod(vectors[i], vectors[j]) if i in vectors and j in vectors else 0
-            same = terms & topic_words[j]
-            if "change" in point["tags"] and "decision" in earlier["tags"] and (same or similarity >= 0.68):
-                point["previous"] = {k: earlier[k] for k in ("recording_id", "start", "text")}
+            same = terms & topics[j][0]
+            if "change" in point["tags"] and "decision" in earlier["tags"] and similarity >= 0.68:
+                link_change(i, j)
                 break
-            if point["recording_id"] == earlier["recording_id"] or point["text"] == earlier["text"]:
+            if point["recording_id"] == earlier["recording_id"]:
                 continue
             if (
                 (similarity >= 0.78 or len(same) >= 2)
@@ -186,11 +279,18 @@ def preparation(db, user, group):
                     point["tags"].append("change")
                 if "related" in point["tags"]:
                     point["tags"].remove("related")
-                point["previous"] = {k: earlier[k] for k in ("recording_id", "start", "text")}
+                link_change(i, j)
                 break
             if similarity >= 0.76 and "previous" not in point and "change" not in point["tags"]:
                 point["tags"].append("related")
                 point["previous"] = {k: earlier[k] for k in ("recording_id", "start", "text")}
+    return points, segments, changes
+
+
+def preparation(db, user, group):
+    records = sorted(group["records"].values(), key=lambda r: r["date"], reverse=True)
+    seg = TranscriptSegment
+    points, _, _ = decision_graph(db, user, group)
     points = [p for p in points if p["tags"]]
     tasks = [
         dict(
@@ -207,6 +307,7 @@ def preparation(db, user, group):
                 Task.user_id == user,
                 seg.user_id == user,
                 seg.recording_id.in_(group["records"]),
+                current_excerpt(user),
                 Task.status.in_(("accepted", "in_progress")),
             )
             .order_by(Task.deadline.asc().nulls_last(), Task.id)
