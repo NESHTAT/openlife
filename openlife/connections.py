@@ -135,8 +135,8 @@ def directory(db, user):
     return groups
 
 
-def preparation(db, user, group):
-    records = sorted(group["records"].values(), key=lambda r: r["date"], reverse=True)
+def decision_graph(db, user, group):
+    """Keep segment identity and change edges internal; related mentions are not changes."""
     seg = TranscriptSegment
     labels = defaultdict(set)
     for sid, kind, value in db.execute(
@@ -152,6 +152,8 @@ def preparation(db, user, group):
     ):
         labels[sid].add((kind, value))
     points = []
+    segments = []
+    changes = {}
     vectors = {}
     extra = 0
     for row, status, assignee, vector, model in db.execute(
@@ -187,6 +189,7 @@ def preparation(db, user, group):
             if model == LocalSearch.name and vector is not None:
                 vectors[len(points)] = vector
             points.append(dict(recording_id=row.recording_id, start=row.start, text=row.text, tags=tags))
+            segments.append(row)
         if len(points) - extra > 100:
             break
 
@@ -211,6 +214,7 @@ def preparation(db, user, group):
         return not names or not other or names == other
 
     def link_change(i, j):
+        changes[i] = j
         points[i]["previous"] = {k: points[j][k] for k in ("recording_id", "start", "text")}
         # A follow-up without a project name must not bridge unrelated projects.
         lineage[i] = lineage[i] or lineage[j]
@@ -268,6 +272,13 @@ def preparation(db, user, group):
             if similarity >= 0.76 and "previous" not in point and "change" not in point["tags"]:
                 point["tags"].append("related")
                 point["previous"] = {k: earlier[k] for k in ("recording_id", "start", "text")}
+    return points, segments, changes
+
+
+def preparation(db, user, group):
+    records = sorted(group["records"].values(), key=lambda r: r["date"], reverse=True)
+    seg = TranscriptSegment
+    points, _, _ = decision_graph(db, user, group)
     points = [p for p in points if p["tags"]]
     tasks = [
         dict(
