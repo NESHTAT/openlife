@@ -565,14 +565,16 @@ for (const kind of ['people','projects']) test(`карточка ${kind}: изм
     {...middle,previous:first,tags:['change','decision']},
     {...branch,previous:middle,tags:['change']},
   ]
+  const brief=kind==='projects'?[{...first,kind:'decision'}]:[]
   await page.route(`**/api/v2/connections/${kind}*`,route=>route.fulfill({json:route.request().url().includes('?key=')?
-    {records,tasks:[],points,truncated:false}:[{id:key,name:'Маяк',organization:'',count:3,latest:records[2].date}]}))
+    {records,tasks:[],points,truncated:false,brief}:[{id:key,name:'Маяк',organization:'',count:3,latest:records[2].date}]}))
   await page.goto(`${origin}/app/${kind}?key=${key}`)
   const sections=page.locator('article.connections > section')
   const changes=sections.filter({has:page.getByRole('heading',{name:'Возможные изменения'})})
   const groups=changes.locator('.prep')
   const singles=changes.locator(':scope > a')
   await expect(singles).toHaveCount(1+cycle.length)
+  await expect(page.locator('article.connections .meeting-brief')).toHaveCount(0)
   await expect(changes.getByRole('link',{name:/Запуск в мае/})).toHaveCount(2)
   for (const p of cycle) {
     await expect(singles.filter({hasText:p.text})).toHaveAttribute('href',`/app/conversations/${p.recording_id}?tab=transcript&t=${p.start}`)
@@ -592,6 +594,39 @@ for (const kind of ['people','projects']) test(`карточка ${kind}: изм
   }
   const related=sections.filter({has:page.getByRole('heading',{name:'Связанные разговоры'})})
   await expect(related.getByRole('link')).toHaveCount(2)
+})
+
+test('общие встречи на телефоне: клавиатура и переход к источнику реплики',async ({page})=>{
+  await fixture(page)
+  await page.setViewportSize({width:360,height:800})
+  const key='a'.repeat(64)
+  const brief=[
+    {kind:'decision',recording_id:id,title:record.title,date,start:3,text:quote},
+    {kind:'task',recording_id:id,title:record.title,date,start:0,text:'Проверить макет',deadline:'2026-03-20'},
+  ]
+  await page.route('**/api/v2/connections/people*',route=>route.fulfill({json:route.request().url().includes('?key=')?
+    {records:[{id,title:record.title,date}],tasks:[],points:[
+      {recording_id:id,start:6,text:'Я отправлю макет',tags:['promise']},
+    ],truncated:false,brief}
+    :[{id:key,name:'Анна Иванова',organization:'',count:1,latest:date}]}))
+  await page.goto(`${origin}/app/people?key=${key}`)
+  const block=page.locator('article.connections details.meeting-brief')
+  const summary=block.locator('summary')
+  await expect(summary).toHaveText('Из общих встреч · 2')
+  await expect(page.getByRole('heading',{name:'Открытые обещания',exact:true})).toBeVisible()
+  const task=block.getByRole('link',{name:/Проверить макет/})
+  await expect(task).toHaveAttribute('href',`/app/conversations/${id}?tab=transcript&t=0`)
+  await expect(task).toContainText('до 20.03.2026')
+  await expect(block.getByText(/другие участники встреч/)).toBeVisible()
+  const source=block.getByRole('link',{name:/Решили отправить/})
+  await expect(source).toBeVisible()
+  await expect(source).toHaveAttribute('href',`/app/conversations/${id}?tab=transcript&t=3`)
+  expect(await block.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true)
+  await summary.press('Enter')
+  await expect(source).toBeHidden()
+  await summary.press('Space')
+  await source.click()
+  await expect(page.locator('.transcript-line.current')).toContainText(quote)
 })
 
 test('карточка участника ограничивает поиск, диалог можно продолжить или начать заново',async ({page})=>{
@@ -615,6 +650,7 @@ test('карточка участника ограничивает поиск, �
   await page.goto(origin+'/app/people')
   await page.getByRole('button',{name:/Анна Иванова/}).click()
   await expect(page.getByRole('link',{name:/Решили отправить/})).toHaveAttribute('href',`/app/conversations/${id}?tab=transcript&t=3`)
+  await expect(page.locator('article.connections .meeting-brief')).toHaveCount(0)
   await page.getByText('Спросить по этим разговорам').click()
   const field=page.getByLabel('Вопрос по разговорам')
   await field.fill('Что решили?')

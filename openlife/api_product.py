@@ -19,7 +19,7 @@ from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import case, delete, func, literal_column, select, update
 from sqlalchemy.orm import aliased
 
-from .agenda import upcoming
+from .agenda import meeting_brief, upcoming
 from .api_activity import owned_activity
 from .auth import DB, Owner
 from .config import model_settings as settings
@@ -490,7 +490,10 @@ def connections(kind: Literal["people", "projects"], user: Owner, session: DB, k
         group = groups.get(key)
         if not group or group["kind"] != kind:
             raise HTTPException(404, "not_found")
-        return preparation(session, user, group)
+        history = preparation(session, user, group)
+        if kind == "people":
+            history["brief"] = meeting_brief(history)
+        return history
     return sorted(
         [
             dict(

@@ -156,8 +156,15 @@ def decision_graph(db, user, group):
     changes = {}
     vectors = {}
     extra = 0
-    for row, status, assignee, vector, model in db.execute(
-        select(seg, Task.status, Task.assignee, Memory.embedding, Memory.embedding_model)
+    for row, status, assignee, meeting_assignee_id, vector, model in db.execute(
+        select(
+            seg,
+            Task.status,
+            Task.assignee,
+            Task.meeting_assignee_id,
+            Memory.embedding,
+            Memory.embedding_model,
+        )
         .join(Memory, Memory.segment_id == seg.id)
         .join(Recording, Recording.id == seg.recording_id)
         .outerjoin(Task, (Task.segment_id == seg.id) & (Task.user_id == user))
@@ -181,7 +188,12 @@ def decision_graph(db, user, group):
             tags.append("change")
         if "open_question" in kinds:
             tags.append("question")
-        if promise_text(row.text) and status not in {"done", "dismissed", "cancelled"} and not assignee:
+        if (
+            promise_text(row.text)
+            and status not in {"done", "dismissed", "cancelled"}
+            and not assignee
+            and meeting_assignee_id is None
+        ):
             tags.append("promise")
         if tags or (extra < 50 and model == LocalSearch.name and vector is not None and len(row.text) >= 20):
             if not tags:
@@ -295,6 +307,7 @@ def preparation(db, user, group):
                 Task.user_id == user,
                 seg.user_id == user,
                 seg.recording_id.in_(group["records"]),
+                current_excerpt(user),
                 Task.status.in_(("accepted", "in_progress")),
             )
             .order_by(Task.deadline.asc().nulls_last(), Task.id)

@@ -35,11 +35,16 @@ function BriefSource({point,label}:{point:Source;label:string}){
     </a>
 }
 
-export function MeetingBrief({event:e,open=false}:{event:Appointment;open?:boolean}){
-    if (!e.brief?.length) return null
-    return <details className="meeting-brief" open={open}>
-            <summary>К встрече · {e.brief.length}</summary>
-            {e.brief.map((p,i)=>{
+type BriefProps = {event:Appointment;open?:boolean} | {shared:Appointment['brief']}
+
+export function MeetingBrief(props:BriefProps){
+    const shared='shared' in props
+    const brief=shared ? props.shared : props.event.brief
+    if (!brief?.length) return null
+    return <details className="meeting-brief" open={shared || !!props.open}>
+            <summary>{shared?'Из общих встреч':'К встрече'} · {brief.length}</summary>
+            {shared && <small>Эти реплики могли произнести и другие участники встреч</small>}
+            {brief.map((p,i)=>{
                 const due=p.deadline && `до ${new Date(`${p.deadline}T12:00`).toLocaleDateString('ru-RU')}`
                 const label=[labels[p.kind],p.assignee,due].filter(Boolean).join(' · ')
                 return <div className="brief-point" key={i}>

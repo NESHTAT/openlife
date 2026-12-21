@@ -4,10 +4,11 @@ import {fmtClock,v2} from '../../api'
 import {navigate,usePath} from '../../router'
 import {PageSkeleton} from '../../motion/Skeleton'
 
-import {Agenda} from './Agenda'
+import {Agenda, MeetingBrief, type Appointment} from './Agenda'
 type Card = {id:string; name:string; organization:string; latest:string; count:number}
 type Point = {recording_id:string; text:string; start:number}
 type Detail = {
+    brief?:Appointment['brief']
     records:{id:string; title:string; date:string}[]
     tasks:(Point & {assignee?:string; deadline?:string})[]
     points:(Point & {tags:string[];previous?:Point})[]
@@ -16,7 +17,7 @@ type Detail = {
 const date = (value:string) => new Date(value).toLocaleDateString('ru-RU',{day:'numeric',month:'short',year:'numeric'})
 const groups = [
     ['change','Возможные изменения'],['decision','Решения и договорённости'],
-    ['promise','Мои открытые обещания'],['question','Вопросы для уточнения'],['related','Связанные разговоры'],
+    ['promise','Открытые обещания'],['question','Вопросы для уточнения'],['related','Связанные разговоры'],
 ]
 
 const pointKey = (p:Point) => JSON.stringify([p.recording_id,p.start,p.text])
@@ -107,6 +108,7 @@ export default function Connections({token,kind}:{token:string; kind:'people'|'p
             <p>Последний разговор · {date(current.latest)}</p>
             <a href={`/app/ask?connection=${key}`}>Спросить по этим разговорам <ArrowRight size={15}/></a>
         </div>
+        {human && <MeetingBrief shared={detail.brief}/>}
         {!!detail.tasks.length && <section><h2>Поручения в работе</h2>
             {detail.tasks.map((t,i)=>source(t,i,[t.assignee,t.deadline && `до ${date(t.deadline+'T12:00')}`].filter(Boolean).join(' · ')))}</section>}
         {groups.map(([tag,title])=>{
