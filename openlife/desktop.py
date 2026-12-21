@@ -14,11 +14,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import fasteners
 import uvicorn
 from alembic import command
 from alembic.config import Config
-from platformdirs import user_data_path
 
 
 def resources():
@@ -388,6 +386,10 @@ def serve(args, state, db_url, key, model, updates):
 
 
 def main():
+    # Only the native launcher needs the profile path and process lock.
+    import fasteners
+    from platformdirs import user_data_path
+
     sys.dont_write_bytecode = True
     parser = argparse.ArgumentParser()
     parser.add_argument("--headless", action="store_true")
