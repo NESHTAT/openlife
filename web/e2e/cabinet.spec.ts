@@ -499,6 +499,26 @@ test('мой день сохраняет дату, фильтрует поруч
   await expect(page.locator('.transcript-line.current')).toContainText(quote)
 })
 
+for(const width of [320,1280]){
+  test(`выбор модели с клавиатуры возвращает фокус на кнопку · ${width}px`,async({page})=>{
+    await page.setViewportSize({width,height:800})
+    await fixture(page)
+    await page.route('**/api/v2/chat/config',route=>route.fulfill({json:{models:['test-model'],allowed:true}}))
+    await page.goto(origin+'/app/ask')
+    await page.getByRole('button',{name:'Выбрать модель'}).press('Enter')
+    const options=page.getByRole('group',{name:'Выбор модели'})
+    await expect(options.getByRole('button',{name:'test-model'})).toBeEnabled()
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
+    await expect(options.getByRole('button',{name:'test-model'})).toBeFocused()
+    await page.keyboard.press('Enter')
+    const trigger=page.getByRole('button',{name:'Модель: test-model'})
+    await expect(trigger).toHaveAttribute('aria-expanded','false')
+    await expect(trigger).toBeFocused()
+    await expect(trigger).toBeInViewport()
+  })
+}
+
 test('сравнение встреч показывает отмену, даты и переход к каждой реплике',async ({page})=>{
   await fixture(page)
   await page.setViewportSize({width:390,height:844})

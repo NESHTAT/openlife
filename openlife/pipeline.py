@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from . import free, storage
 from .activity import Attempt, Cancelled, observe
-from .audio import AudioTooLong, InvalidAudio, normalize, peaks
+from .audio import AudioTooLong, InvalidAudio, normalize, waveform
 from .chat import INJECTION, auto_protocol_allowed
 from .config import model_context
 from .config import model_settings as settings
@@ -180,13 +180,7 @@ def derive(session: Session, record: Recording, run: Attempt) -> int:
         silent = False
         try:
             wave_path = Path(tmp) / "peaks.json"
-            envelope = peaks(wav)
-            # Unrounded digital silence check below; a very quiet speaker is not silence.
-            if not any(envelope):
-                import wave
-
-                with wave.open(str(wav)) as reader:
-                    silent = not any(any(block) for block in iter(lambda: reader.readframes(32768), b""))
+            envelope, silent = waveform(wav)
             wave_path.write_text(json.dumps(envelope))
             storage.upload(
                 f"recordings/{record.user_id}/{record.id}/peaks.json", wave_path, "application/json"
