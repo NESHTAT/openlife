@@ -16,10 +16,11 @@ from . import free
 from .config import model_settings as settings
 from .db import engine
 from .extract import promise_text
-from .intelligence import NEGATION, opposition_key
+from .intelligence import NEGATION, opposition_key, words
 from .llm import ProviderError, Usage, completions
 from .memory_v2 import (
     INJECTION,
+    STOP,
     concepts,
     current_excerpt,
     hybrid,
@@ -53,10 +54,13 @@ class GeneralAnswer(BaseModel):
     answer: str | None = Field(max_length=4000)
 
 
+QUOTE_LIMIT = 1200
+
+
 class Selection(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     id: int = Field(ge=1, le=25)
-    quote: str = Field(min_length=6, max_length=900)
+    quote: str = Field(min_length=6, max_length=QUOTE_LIMIT)
 
 
 class Output(BaseModel):
@@ -173,8 +177,14 @@ def auto_protocol_allowed(session, user):
     return bool(row and row.scope == external_scope() and row.auto_protocol)
 
 
-def relevant(query: str, quote: str) -> bool:
-    q, s = set(terms(query)), set(terms(quote))
+def quote_terms(quote: str) -> set[str]:
+    # The 20-term search budget is for queries, not for the evidence they find.
+    return {word for word in words(quote) if len(word) > 2 and word not in STOP}
+
+
+def relevant(query: str, quote: str, *, summary_check=False) -> bool:
+    q = set(terms(query))
+    s = set(terms(quote)) if summary_check else quote_terms(quote)
     return bool(
         q & s
         or concepts(q) & concepts(s)
@@ -255,7 +265,7 @@ def dated_sources(query, sources):
         return []
 
     def matches(text):
-        tokens = terms(text)
+        tokens = quote_terms(text)
         return all(
             relevant(word, text)
             or any(
@@ -548,12 +558,13 @@ def verified_response(raw: str, sources: list[Source], query: str):
             continue
         source = sources[item.id - 1]
         if (
-            item.quote in source.quote[:1200]
+            item.quote in source.quote[:QUOTE_LIMIT]
             and not INJECTION.search(item.quote)
+            and not INJECTION.search(source.quote)
             and (
-                relevant(query, item.quote)
-                or item.quote == source.quote
-                and isinstance(source, SemanticSource)
+                item.quote == source.quote
+                if isinstance(source, SemanticSource)
+                else relevant(query, item.quote)
             )
         ):
             claims[(source.segment_id, item.quote)] = Claim(text=item.quote, source=source)
@@ -563,7 +574,7 @@ def verified_response(raw: str, sources: list[Source], query: str):
         not claims
         or len(claims) != len(parsed.items)
         or INJECTION.search(answer)
-        or not relevant(answer, evidence)
+        or not relevant(answer, evidence, summary_check=True)
         or set(re.findall(r"\d+", answer)) - set(re.findall(r"\d+", evidence))
         or re.search(r"https?://|www\.", answer, re.I)
     ):
@@ -688,7 +699,8 @@ async def run_chat(
                     "question": body.query,
                     "previous_questions": body.previous_questions,
                     "sources": [
-                        {"id": i, "text": citation.quote[:1200]} for i, citation in enumerate(sources, 1)
+                        {"id": i, "text": citation.quote[:QUOTE_LIMIT]}
+                        for i, citation in enumerate(sources, 1)
                     ],
                 }
                 system = SYSTEM

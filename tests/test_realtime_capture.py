@@ -38,7 +38,36 @@ def test_window_clock_never_discards_quiet_audio_or_moves_with_packet_boundaries
                 windows.append(pair)
         return windows
 
-    assert windows(640) == windows(32000) == [(0, 128000), (128000, 384000)]
+    for block in (639, 640, 641, 32000, 32001):
+        assert windows(block) == [(0, 128000), (128000, 384000)]
+
+
+@pytest.mark.parametrize("quiet_frames", [7, 8])
+def test_window_clock_exact_pause_and_max_duration(quiet_frames):
+    clock = WindowClock()
+    frame = b"\xff\x07" * 320
+    pcm = bytearray(frame * (100 - quiet_frames) + bytes(640 * quiet_frames) + frame * 100)
+    if quiet_frames == 8:
+        assert clock.pop(pcm) == (0, 64000)
+    else:
+        assert clock.pop(pcm) is None
+        pcm.extend((frame * 200)[:-1])
+        assert clock.pop(pcm) is None
+        pcm.extend(frame[-1:])
+        assert clock.pop(pcm) == (0, 256000)
+
+
+def test_window_clock_reuses_tail_and_rechecks_quiet_threshold():
+    clock = WindowClock()
+    # No pause until a later loud frame changes the relative threshold.
+    pcm = bytearray(b"\x80\x00" * (3 * 16000) + b"\x00\x08" * 16000)
+    assert clock.pop(pcm) is None
+    pcm.extend(b"\x00\x80" * 16000)
+    assert clock.pop(pcm) == (0, 3 * 32000)
+    # Two seconds after the cut remain in the buffer.
+    pcm.extend(bytes(2 * 32000))
+    assert clock.pop(pcm) == (3 * 32000, 7 * 32000)
+    assert clock.pop(pcm) is None
 
 
 def test_window_identity_review_and_repeated_statement():

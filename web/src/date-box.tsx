@@ -6,7 +6,6 @@ import {Icon} from './icons'
 // local 'YYYY-MM-DDTHH:MM' (same as the old datetime-local input).
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь']
 const WD = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
-const DAY_MS = 86400000
 const p2 = (n: number) => String(n).padStart(2, '0')
 
 export function DateBox({ label, value, onChange, dateOnly = false }: {
@@ -61,14 +60,14 @@ export function DateBox({ label, value, onChange, dateOnly = false }: {
     }
 
     const move = (delta: number) => {
-        const next = new Date(focus.getTime() + delta * DAY_MS)
+        const next = new Date(focus.getFullYear(), focus.getMonth(), focus.getDate() + delta)
         const nv = {y: next.getFullYear(), m: next.getMonth()}
+        setFocus(next)
         setView(nv)
         // DOM focus follows the highlighted cell (roving).
         const first = new Date(nv.y, nv.m, 1)
         const off = (first.getDay() + 6) % 7
-        const start = new Date(first.getTime() - off * DAY_MS)
-        const idx = Math.round((next.getTime() - start.getTime()) / DAY_MS)
+        const idx = off + next.getDate() - 1
         requestAnimationFrame(() => {
             grid.current?.querySelector<HTMLButtonElement>(`button[data-i="${idx}"]`)?.focus()
         })

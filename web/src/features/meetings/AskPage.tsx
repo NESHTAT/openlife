@@ -233,6 +233,7 @@ export default function AskPage({token,draft,name,miniBack,voiceEnabled}: {
     const [model, setModel] = useState('')
     const [open, setOpen] = useState(false)
     const picker = useRef<HTMLDivElement>(null)
+    const modelButton = useRef<HTMLButtonElement>(null)
     const [busy, setBusy] = useState(false)
     const [turns, setTurns] = useState<Turn[]>([])
     const thread = useRef<HTMLDivElement>(null)
@@ -255,7 +256,7 @@ export default function AskPage({token,draft,name,miniBack,voiceEnabled}: {
             if (e.key === 'Escape') {
                 e.preventDefault()
                 setOpen(false)
-                picker.current?.querySelector('button')?.focus()
+                modelButton.current?.focus()
             }
         }
         document.addEventListener('pointerdown',close)
@@ -399,14 +400,18 @@ export default function AskPage({token,draft,name,miniBack,voiceEnabled}: {
                     {Object.entries(periods).map(([id,name]) => <option key={id} value={id}>{name}</option>)}
                 </select>
                 <div className="ask-picker" ref={picker}>
-                    <button type="button" aria-expanded={open} aria-label={model ? `Модель: ${model}` : 'Выбрать модель'}
+                    <button ref={modelButton} type="button" aria-expanded={open} aria-label={model ? `Модель: ${model}` : 'Выбрать модель'}
                         disabled={busy||handsFree} onClick={() => setOpen(!open)}>
                         <span className={model ? undefined : 'ask-model-placeholder'}>{model || 'Выбрать модель'}</span><ChevronDown size={14}/>
                     </button>
                     {open && <div className="ask-options" role="group" aria-label="Выбор модели">
                         {['', ...config?.models ?? []].map(id =>
                             <button key={id} type="button" disabled={!!id && !config?.allowed}
-                                aria-pressed={model === id} onClick={() => {setModel(id); setOpen(false)}}>
+                                aria-pressed={model === id} onClick={() => {
+                                    setModel(id)
+                                    setOpen(false)
+                                    modelButton.current?.focus()
+                                }}>
                                 <span>{id || 'Без AI'}{!id ? <small>Поиск в OpenLife</small>
                                     : config?.local_ai && <small>На этом компьютере</small>}</span>
                                 {model === id && <Check size={16}/>}

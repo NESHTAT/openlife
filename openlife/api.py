@@ -10,7 +10,6 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime
-from redis import Redis
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -70,7 +69,7 @@ from .schemas import (
 )
 from .technical import log
 
-app = FastAPI(title="OpenLife", version="0.9.0", docs_url=None, redoc_url=None)
+app = FastAPI(title="OpenLife", version="0.10.0", docs_url=None, redoc_url=None)
 app.add_middleware(free.OperationContext)
 api = APIRouter(prefix="/api/v1")
 PageSize = Annotated[int, Query(ge=1, le=100)]
@@ -106,6 +105,8 @@ def ready(session: DB):
         if not session.scalar(text("SELECT version_num FROM alembic_version")):
             raise RuntimeError
         if not cfg.desktop_dir:
+            from redis import Redis
+
             with Redis.from_url(
                 cfg.redis_url.get_secret_value(), socket_timeout=2, socket_connect_timeout=2
             ) as redis:

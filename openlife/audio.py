@@ -142,27 +142,45 @@ def normalize_desktop(source, output, max_seconds):
     return frames // 16000, name
 
 
-def peaks(wav_path: Path, buckets: int = 512) -> list[float]:
-    """Fixed-size waveform for the player: max absolute amplitude per bucket."""
-    import sys
+def waveform(wav_path: Path, buckets: int = 512) -> tuple[list[float], bool]:
+    """Return display peaks and exact digital silence for normalized mono PCM."""
     from array import array
 
     with wave.open(str(wav_path)) as audio:
         frames = audio.getnframes()
-        if frames <= 0:
-            return [0.0] * buckets
+        if audio.getnchannels() != 1 or audio.getsampwidth() != 2 or buckets <= 0:
+            raise InvalidAudio
+        # Avoid a cold NumPy import for short clips and keep base installs usable.
+        np = None
+        if frames >= 16000 * 300:
+            try:
+                import numpy as np
+            except ImportError:
+                pass
+        silent = True
         result = []
         for i in range(buckets):
             left = (i + 1) * frames // buckets - i * frames // buckets
             peak = 0
             while left:
                 n = min(left, 32768)
-                chunk = array("h", audio.readframes(n))
-                if not chunk:
-                    break
-                if sys.byteorder != "little":
-                    chunk.byteswap()
-                peak = max(peak, -min(chunk), max(chunk))
-                left -= len(chunk)
+                raw = audio.readframes(n)
+                if len(raw) != 2 * n:
+                    raise InvalidAudio
+                if np is not None:
+                    samples = np.frombuffer(raw, dtype="<i2")
+                    # Promote before negating: -32768 has no positive int16 counterpart.
+                    peak = max(peak, -int(samples.min()), int(samples.max()))
+                else:
+                    chunk = array("h", raw)
+                    if sys.byteorder != "little":
+                        chunk.byteswap()
+                    peak = max(peak, -min(chunk), max(chunk))
+                left -= n
+            silent = silent and peak == 0
             result.append(round(peak / 32768, 4))
-        return result
+        return result, silent
+
+
+def peaks(wav_path: Path, buckets: int = 512) -> list[float]:
+    return waveform(wav_path, buckets)[0]

@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from .auth import DB, LoginSession, authenticated_session, verify
 from .models import Login, User
+from .technical import log
 
 router = APIRouter(prefix="/api/v2/desktop/lock")
 Current = Annotated[Login, Depends(authenticated_session)]
@@ -53,6 +54,7 @@ class State:
     attempts: int = 0
     busy: bool = False
     generation: int = 0
+    pending_lock: bool = False
 
     def persist(self):
         # A marker always means locked on next service start. No bearer or password is stored.
@@ -62,11 +64,30 @@ class State:
             tmp.replace(self.file)
         else:
             self.file.unlink(missing_ok=True)
+        self.pending_lock = False
+
+    def persist_lock(self):
+        # A storage fault must not stop the OS watcher or leave other sessions open.
+        try:
+            self.persist()
+        except OSError:
+            if not self.pending_lock:
+                log("desktop_lock_storage_unavailable")
+            self.pending_lock = True
+            # An empty marker still requires the password if writing JSON failed.
+            # Never truncate an existing marker with enrollment or timeout options.
+            try:
+                self.file.touch(mode=0o600, exist_ok=False)
+            except FileExistsError:
+                pass
+            except OSError:
+                return False
+        return True
 
     def lock(self):
         self.generation += 1
         self.locked = True
-        self.persist()
+        return self.persist_lock()
 
 
 class DesktopLock:
@@ -92,6 +113,8 @@ class DesktopLock:
                     pass  # A damaged marker still requires the account password.
             self.sessions[key] = state
         state = self.sessions[key]
+        if state.locked and state.pending_lock:
+            state.persist_lock()
         if not state.locked and state.minutes and time.monotonic() - state.last >= state.minutes * 60:
             state.lock()
         return state
@@ -129,7 +152,8 @@ class DesktopLock:
         with self.mutex:
             state = self.state(login)
             if action == "lock":
-                state.lock()
+                if not state.lock():
+                    raise HTTPException(503, "lock_storage_unavailable")
             elif action == "activity" and not state.locked:
                 state.last = time.monotonic()
             return {
@@ -174,7 +198,7 @@ class DesktopLock:
                 try:
                     state.persist()
                 except OSError:
-                    state.locked = True
+                    state.lock()
                     raise HTTPException(503, "lock_storage_unavailable") from None
                 return self.status(login)
         except HTTPException as exc:

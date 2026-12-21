@@ -14,11 +14,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import fasteners
 import uvicorn
 from alembic import command
 from alembic.config import Config
-from platformdirs import user_data_path
 
 
 def resources():
@@ -128,10 +126,10 @@ def work(stop):
     from sqlalchemy.orm import Session
 
     from . import diarization, local_speech, voice
+    from .audio_jobs import run_audio
     from .db import engine
     from .scheduler import cleanup_calendar, delete_objects, dispatch, enforce_retention, free
     from .technical import log
-    from .worker import run_audio
 
     cleanup_at = retention_at = 0
     while not stop.is_set():
@@ -388,6 +386,10 @@ def serve(args, state, db_url, key, model, updates):
 
 
 def main():
+    # Only the native launcher needs the profile path and process lock.
+    import fasteners
+    from platformdirs import user_data_path
+
     sys.dont_write_bytecode = True
     parser = argparse.ArgumentParser()
     parser.add_argument("--headless", action="store_true")
