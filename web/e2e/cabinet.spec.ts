@@ -965,26 +965,148 @@ test('архив: одни пробелы не превращают пустое
   expect(titles.slice(-2)).toEqual(['План', null])
 })
 
-test('архив: запоздалый результат поиска не заменяет список после сброса', async ({page}) => {
-  await fixture(page)
-  let hold!: (route: Route) => void
-  const pending = new Promise<Route>(resolve => { hold = resolve })
-  await page.route('**/api/v2/conversations?*', route => {
-    const params = new URL(route.request().url()).searchParams
-    if (params.get('title') === 'Старый') return hold(route)
-    return route.fulfill({json:[record]})
+for (const status of [200, 500]) {
+  test(`архив: запоздалый ответ поиска ${status} не меняет список после сброса`, async ({page}) => {
+    await fixture(page)
+    const oldURL = new URL('/api/v2/conversations', origin)
+    oldURL.search = new URLSearchParams({limit:'21', title:'Старый'}).toString()
+    const delivered: unknown[] = []
+    await page.exposeFunction('archiveBodyRead', (value: unknown) => delivered.push(value))
+    await page.addInitScript(expected => {
+      const fetch = window.fetch.bind(window)
+      window.fetch = async (input, init) => {
+        const url = input instanceof Request ? input.url : new URL(input, location.href).href
+        if (url !== expected) return fetch(input, init)
+        // Только старый поиск игнорирует отмену. Отмечаем чтение тела самим API-клиентом.
+        const response = await fetch(input, {...init, signal:null})
+        const read = response.json.bind(response)
+        response.json = async () => {
+          const body = await read()
+          const probe = window as typeof window & {archiveBodyRead: (value: unknown) => Promise<number>}
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            void probe.archiveBodyRead({status:response.status, body})
+          }))
+          return body
+        }
+        return response
+      }
+    }, oldURL.href)
+
+    const current = [{...record,id:'new',title:'Новая встреча'}, record]
+    let hold!: (route: Route) => void
+    const pending = new Promise<Route>(resolve => { hold = resolve })
+    let searching = false
+    await page.route('**/api/v2/conversations?*', route => {
+      if (route.request().url() === oldURL.href) {
+        searching = true
+        return hold(route)
+      }
+      return route.fulfill({json:searching ? current : [record]})
+    })
+    await page.goto(origin+'/app/conversations')
+    const list = page.locator('.conversation-list')
+    const titles = list.locator('.conv-title')
+    await expect(titles).toHaveText([record.title])
+    await page.getByPlaceholder('Найти разговор').fill('Старый')
+    const delayed = await pending
+    await expect(list).toHaveAttribute('aria-busy','true')
+    await page.getByRole('button',{name:'Сбросить фильтры'}).click()
+    await expect(titles).toHaveText(current.map(row => row.title))
+    await expect(list).toHaveAttribute('aria-busy','false')
+
+    const body = status === 200 ? [{...record,id:'old',title:'Старый разговор'}] : {detail:'unavailable'}
+    await delayed.fulfill({status,json:body})
+    await expect.poll(() => delivered).toEqual([{status,body}])
+    await expect(titles).toHaveText(current.map(row => row.title))
+    await expect(list.getByText('Не удалось открыть разговоры')).toHaveCount(0)
+    await expect(list).toHaveAttribute('aria-busy','false')
   })
-  await page.goto(origin+'/app/conversations')
-  const current = page.getByRole('link',{name:record.title,exact:true})
-  await expect(current).toBeVisible()
-  await page.getByPlaceholder('Найти разговор').fill('Старый')
-  const delayed = await pending
-  await page.getByRole('button',{name:'Сбросить фильтры'}).click()
-  await expect(current).toBeVisible()
-  await delayed.fulfill({json:[{...record,id:'old',title:'Старый разговор'}]})
-  // При отмене запроса response() вернёт null.
-  await (await delayed.request().response())?.finished()
-  await expect(page.locator('.conv-title')).toHaveText([record.title])
+}
+
+test.describe('архив: локальные календарные дни', () => {
+  test.use({timezoneId:'Europe/Berlin'})
+
+  test('стрелки переводят календарь на новый месяц после перевода часов', async ({page}) => {
+    await fixture(page)
+    await page.clock.setFixedTime(new Date('2021-10-31T12:00:00Z'))
+    await page.goto(origin+'/app/conversations')
+    await page.getByRole('button',{name:'Дата формирования'}).click()
+    const menu = page.getByRole('dialog',{name:'Дата формирования'})
+    await menu.locator('.dtb-day.today').press('ArrowRight')
+    await expect(menu.locator('.dtb-head')).toContainText('Ноябрь 2021')
+    await expect(menu.locator('.dtb-day:focus:not(.out)')).toHaveText('1')
+    await page.keyboard.press('ArrowUp')
+    await expect(menu.locator('.dtb-head')).toContainText('Октябрь 2021')
+    await expect(menu.locator('.dtb-day:focus:not(.out)')).toHaveText('25')
+    await page.keyboard.press('ArrowDown')
+    await expect(menu.locator('.dtb-head')).toContainText('Ноябрь 2021')
+    await expect(menu.locator('.dtb-day:focus:not(.out)')).toHaveText('1')
+    await page.keyboard.press('ArrowLeft')
+    await expect(menu.locator('.dtb-head')).toContainText('Октябрь 2021')
+    await expect(menu.locator('.dtb-day:focus:not(.out)')).toHaveText('31')
+  })
+
+  test('дата встречи: переход через Новый год сохраняет выбранное время', async ({page}) => {
+    await fixture(page)
+    await page.clock.setFixedTime(new Date('2026-12-31T12:00:00Z'))
+    await page.goto(origin+'/app/upload')
+    await page.getByLabel('Аудиофайлы').setInputFiles({
+      name:'meeting.wav',mimeType:'audio/wav',buffer:silentWav(),
+    })
+    await page.getByRole('button',{name:'Настроить',exact:true}).click()
+    const trigger = page.getByRole('button',{name:'Дата и время',exact:true})
+    await trigger.click()
+    const calendar = page.getByRole('dialog',{name:'Дата и время'})
+    await calendar.locator('[aria-label="Часы"]').getByText('09',{exact:true}).click()
+    const minutes = calendar.locator('[aria-label="Минуты"]')
+    await minutes.getByText('35',{exact:true}).click()
+    await calendar.locator('.dtb-day.today').press('ArrowRight')
+    await expect(calendar.locator('.dtb-head')).toContainText('Январь 2027')
+    await expect(calendar.locator('.dtb-day:focus:not(.out)')).toHaveText('1')
+    await page.keyboard.press('Enter')
+    await expect(trigger).toContainText('01.01.2027 09:35')
+    await minutes.getByText('45',{exact:true}).click()
+    await page.keyboard.press('Escape')
+    await expect(trigger).toBeFocused()
+    await expect(trigger).toContainText('01.01.2027 09:45')
+  })
+
+  for (const [day,since,until,width] of [
+    ['2026-03-29','2026-03-28T23:00:00.000Z','2026-03-29T22:00:00.000Z',390],
+    ['2026-10-25','2026-10-24T22:00:00.000Z','2026-10-25T23:00:00.000Z',1280],
+  ] as const) {
+    test(`избранное: границы ${day} и сброс даты, названия и курсора`, async ({page}) => {
+      await fixture(page)
+      await page.setViewportSize({width,height:844})
+      await page.clock.setFixedTime(new Date(`${day}T12:00:00Z`))
+      const queries: URLSearchParams[] = []
+      const rows = Array.from({length:21},(_,i)=>({...record,id:`row-${i}`,title:`План ${i}`}))
+      await page.route('**/api/v2/conversations?*', route => {
+        const params = new URL(route.request().url()).searchParams
+        queries.push(params)
+        const matches = params.has('created_since') && params.has('title')
+        return route.fulfill({json:matches ? (params.has('after_id') ? rows.slice(20) : rows) : []})
+      })
+      await page.goto(origin+'/app/favorites')
+      const search = page.getByPlaceholder('Найти разговор')
+      const dateBox = page.getByRole('button',{name:'Дата формирования'})
+      await search.fill('План')
+      await dateBox.click()
+      await page.locator('.dtb-day.today').click()
+      await expect(dateBox).toContainText(day.split('-').reverse().join('.'))
+      await page.getByRole('button',{name:'Показать ещё'}).click()
+      await expect(page.locator('.conv-card')).toHaveCount(21)
+      expect(Object.fromEntries(queries.at(-1)!)).toMatchObject({
+        title:'План',bookmarked_only:'true',created_since:since,created_until:until,after_id:'row-19',
+      })
+      await page.getByRole('button',{name:'Сбросить фильтры'}).press('Space')
+      await expect(search).toHaveValue('')
+      await expect(search).toBeFocused()
+      await expect(dateBox).toContainText('Выберите дату')
+      await expect(page.getByText('В избранном пока пусто')).toBeVisible()
+      expect(Object.fromEntries(queries.at(-1)!)).toEqual({limit:'21',bookmarked_only:'true'})
+    })
+  }
 })
 
 test('архив: после сброса фильтров с клавиатуры можно сразу набрать новый запрос', async ({page}) => {
