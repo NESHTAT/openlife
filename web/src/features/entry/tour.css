@@ -69,6 +69,7 @@
     margin: 0 auto 0 0;
 }
 .install-intro a { min-height: 44px; color: var(--secondary); font-size: 14px; }
+.site-install .install-news { grid-column: 1/-1; margin: -8px 0 0; font-size: 14px; }
 .install-card {
     display: flex;
     flex-direction: column;

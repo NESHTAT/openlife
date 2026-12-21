@@ -105,6 +105,7 @@ export function QuickStart({repository}: {repository:string}) {
     const platform = mobile ? null : detected
     const [system, architecture] = platform?.split(/ (.+)/) ?? []
     const release = `${repository}/releases/download/${desktopTag}`
+    const showReleaseNews = desktopTag === 'v0.12.0'
     const deploy = `${repository}/blob/main/deploy/README.md`
     const clone = `git clone ${repository}.git\ncd openlife\n`
     const browser = <article className="install-card install-browser">
@@ -118,8 +119,13 @@ export function QuickStart({repository}: {repository:string}) {
         <div className="install-intro">
             <AudioLines aria-hidden="true" size={48} strokeWidth={2.5}/>
             <h2>Начните с OpenLife</h2>
-            {desktopTag && <a href={`${repository}/releases/tag/${desktopTag}`}>OpenLife {desktopTag.slice(1)} <ChevronRight size={14}/></a>}
+            {desktopTag && <a href={`${repository}/releases/tag/${desktopTag}`}>
+                {showReleaseNews ? 'Что нового в 0.12.0' : `OpenLife ${desktopTag.slice(1)}`} <ChevronRight size={14} aria-hidden="true"/>
+            </a>}
         </div>
+        {showReleaseNews && <p className="install-news">
+            Добавили инструкции для своего сервера. Эту и следующую версию нужно устанавливать вручную
+        </p>}
         {mobile && browser}
         <article className="install-card install-desktop">
             <h3>На компьютере</h3>
