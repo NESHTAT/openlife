@@ -32,8 +32,19 @@ try {
   await page.route('**/*', serve)
   await page.goto(base)
   const tag = process.env.VITE_DESKTOP_TAG
+  const news = page.locator('#install').getByRole('link',{name:'Что нового в 0.12.0'})
+  if (tag === 'v0.12.0') {
+    await expect(news).toHaveAttribute('href','https://github.com/NESHTAT/openlife/releases/tag/v0.12.0')
+    await expect(page.locator('.install-news')).toContainText('вручную')
+  } else {
+    await expect(news).toHaveCount(0)
+    await expect(page.locator('.install-news')).toHaveCount(0)
+  }
   const downloads = page.locator('#install a[href*="/releases/download/"]')
   await expect(downloads).toHaveCount(tag ? 4 : 0)
+  const preview = page.locator('#install').getByRole('link',{name:'Тестовые сборки на GitHub'})
+  if (tag) await expect(preview).toHaveCount(0)
+  else await expect(preview).toHaveAttribute('href','https://github.com/NESHTAT/openlife/actions/workflows/native.yml')
   if (tag) {
     const files = ['OpenLife-macOS-arm64.dmg','OpenLife-Windows-x64.exe','OpenLife-Linux-x64.AppImage','SHA256SUMS']
     expect(await downloads.evaluateAll(links=>links.map(a=>a.href).sort())).toEqual(

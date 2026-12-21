@@ -70,6 +70,27 @@ test('обзор открывается по ссылке, листается к
   await expect(guide).not.toContainText('npm --prefix web run demo')
 })
 
+for (const width of [390, 1440]) {
+  test(`установка на ${width}px: приложение, свой сервер и демо доступны без раскрытия команд`, async ({page}) => {
+    await page.setViewportSize({width,height:900})
+    await page.goto(publicSite+'#install')
+    const guide = page.getByRole('region',{name:'Установка OpenLife'})
+    await expect(guide).toBeInViewport()
+    for (const name of ['На компьютере','Свой сервер','Без установки']) {
+      await expect(guide.getByRole('heading',{name,exact:true})).toBeVisible()
+    }
+    const docs = 'https://github.com/NESHTAT/openlife/blob/main/deploy/README.md'
+    await expect(guide.getByRole('link',{name:'Инструкция по установке'})).toHaveAttribute('href',docs)
+    for (const hash of ['#openlife-на-vps','#модели-и-квоты','#проверка-и-восстановление']) {
+      await expect(guide.locator(`a[href="${docs}${hash}"]`)).toBeVisible()
+    }
+    await expect(guide.locator('a[href="#notebook"]')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await guide.locator('a[href="#example"]').click()
+    await expect(page.getByRole('region',{name:'Пример встречи'})).toBeInViewport()
+  })
+}
+
 test('на телефоне можно сверить решение и открыть аудиоблокнот из меню', async ({page}) => {
   await page.setViewportSize({width:390,height:844})
   await page.goto(publicSite)

@@ -1,5 +1,6 @@
 import hashlib
 import sys
+import threading
 from pathlib import Path
 
 import httpx
@@ -11,6 +12,7 @@ from openlife import desktop_updates as updates
 ROOT = Path(__file__).resolve().parents[1]
 NAME = updates.TARGETS["linux", "x86_64"]
 PAYLOAD = b"synthetic release"
+DOWNLOAD = updates.RELEASES + "/download/v0.6.0/"
 
 
 def release(tag="v0.6.0"):
@@ -19,7 +21,7 @@ def release(tag="v0.6.0"):
         "draft": False,
         "prerelease": False,
         "assets": [
-            {"name": name, "size": len(PAYLOAD), "state": "uploaded"}
+            {"name": name, "size": 64 if name == "SHA256SUMS.sig" else len(PAYLOAD), "state": "uploaded"}
             for name in [*updates.TARGETS.values(), "SHA256SUMS", "SHA256SUMS.sig"]
         ],
     }
@@ -37,11 +39,12 @@ def test_only_new_complete_stable_desktop_releases():
     assert not updates.candidate(incomplete, "0.5.0", NAME)
 
 
-def setup_update(tmp_path, monkeypatch, fault=""):
+def setup_update(tmp_path, monkeypatch, fault="", metadata=None):
     manager = updates.Updates(ROOT, tmp_path)
     manager.name = NAME
     manager.current = "0.5.0"
     manager.target = tmp_path / "old.AppImage"
+    manager.status["can_install"] = True
     manager.target.write_bytes(b"old")
     key = Ed25519PrivateKey.generate()
     manager.key = key.public_key()
@@ -55,11 +58,13 @@ def setup_update(tmp_path, monkeypatch, fault=""):
         calls.append(url)
         assert "authorization" not in request.headers
         if url == updates.LATEST:
-            return httpx.Response(200, json=release())
-        assert url.startswith(updates.RELEASES + "/download/v0.6.0/")
+            return httpx.Response(200, json=metadata if metadata is not None else release())
+        assert url.startswith(DOWNLOAD)
         if url.endswith("/SHA256SUMS"):
             return httpx.Response(200, content=sums)
         if url.endswith(".sig"):
+            if fault == "network":
+                raise httpx.ReadTimeout("synthetic timeout")
             return httpx.Response(200, content=bytes(64) if fault == "signature" else signature)
         assert url.endswith(NAME)
         if fault == "cancel":
@@ -71,6 +76,120 @@ def setup_update(tmp_path, monkeypatch, fault=""):
     client = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
     return manager, calls
+
+
+@pytest.mark.parametrize("download", [False, True])
+@pytest.mark.parametrize("missing", [False, True])
+def test_unsigned_release_is_manual_until_signed(tmp_path, monkeypatch, download, missing):
+    metadata = release()
+    signature = metadata["assets"].pop()
+    if not missing:
+        metadata["assets"].append({**signature, "state": "starter"})
+    manager, calls = setup_update(tmp_path, monkeypatch, metadata=metadata)
+    assert not manager.snapshot()["manual_only"]
+    manager.check(download)
+    assert calls == [updates.LATEST]
+    status = manager.snapshot()
+    assert status["state"] == "available" and status["latest"] == "v0.6.0"
+    assert status["manual_only"] and status["can_install"]
+    assert not manager.pending
+
+    metadata["assets"].append(signature)
+    manager.check(False)
+    status = manager.snapshot()
+    assert status["state"] == "available" and status["can_install"]
+    assert not status["manual_only"]
+    manager.check(True)
+    assert manager.snapshot()["state"] == "ready"
+    manager.automatic(True)
+    path = manager.pending[0]
+    manager.cancel()
+    assert manager.snapshot()["automatic"] and manager.snapshot()["state"] == "available"
+    assert not path.exists() and not manager.pending
+
+
+def test_cancel_locked_installer_clears_pending_before_exit(tmp_path, monkeypatch):
+    manager, _ = setup_update(tmp_path, monkeypatch)
+    manager.check(True)
+    path = manager.pending[0]
+    unlink = Path.unlink
+
+    def locked(file, **kwargs):
+        if file == path:
+            raise PermissionError
+        return unlink(file, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    manager.cancel()
+    assert not manager.pending
+    manager.finish()
+    assert manager.target.read_bytes() == b"old"
+
+
+@pytest.mark.parametrize(
+    "confirmation", [None, ("v0.6.0", len(PAYLOAD)), ("v0.5.1", len(PAYLOAD)), ("v0.6.0", 1)]
+)
+def test_start_rechecks_manual_confirmation(tmp_path, monkeypatch, confirmation):
+    manager, calls = setup_update(tmp_path, monkeypatch)
+    manager.check(False)
+    finished = threading.Event()
+    check = manager.check
+
+    def run(*args):
+        try:
+            check(*args)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(manager, "check", run)
+    manager.start(download=True, confirmation=confirmation)
+    assert finished.wait(5)
+    accepted = confirmation is None or confirmation == ("v0.6.0", len(PAYLOAD))
+    assert manager.snapshot()["state"] == ("ready" if accepted else "available")
+    assert any(url.endswith(NAME) for url in calls) == accepted
+
+
+@pytest.mark.parametrize("change", ["tag", "size", "digest"])
+def test_manual_download_requires_same_verified_offer(tmp_path, monkeypatch, change):
+    manager, calls = setup_update(tmp_path, monkeypatch)
+    manager.check(False)
+    tag, size, digest = manager.offer
+    expected = {
+        "tag": ("v0.5.1", size, digest),
+        "size": (tag, size + 1, digest),
+        "digest": (tag, size, "0" * 64),
+    }[change]
+    manager.check(True, expected)
+    assert manager.snapshot()["state"] == "available"
+    assert not manager.pending and not any(url.endswith(NAME) for url in calls)
+    manager.check(True, manager.offer)
+    assert manager.snapshot()["state"] == "ready"
+
+
+@pytest.mark.parametrize("size", [0, 63, 65, "duplicate"])
+def test_invalid_signature_metadata(tmp_path, monkeypatch, size):
+    metadata = release()
+    assets = metadata["assets"]
+    if size == "duplicate":
+        assets.append(assets[-1].copy())
+    else:
+        assets[-1]["size"] = size
+    manager, calls = setup_update(tmp_path, monkeypatch, metadata=metadata)
+    manager.check(True)
+    assert calls == [updates.LATEST]
+    assert manager.snapshot()["state"] == "invalid"
+    assert not manager.snapshot()["manual_only"]
+    monkeypatch.setattr(updates.webbrowser, "open", lambda _: pytest.fail("invalid release"))
+    manager.open_release()
+
+
+@pytest.mark.parametrize("fault", ["signature", "replay", "network"])
+def test_check_verifies_before_offering_download(tmp_path, monkeypatch, fault):
+    manager, calls = setup_update(tmp_path, monkeypatch, fault)
+    manager.check(False)
+    assert calls == [updates.LATEST, DOWNLOAD + "SHA256SUMS", DOWNLOAD + "SHA256SUMS.sig"]
+    assert manager.snapshot()["state"] == ("error" if fault == "network" else "invalid")
+    assert not manager.snapshot()["manual_only"]
 
 
 @pytest.mark.parametrize("fault", ["signature", "replay", "short", "corrupt", "cancel"])
@@ -91,7 +210,7 @@ def test_signed_update_only_installs_at_shutdown(tmp_path, monkeypatch, action):
     manager, calls = setup_update(tmp_path, monkeypatch)
     assert not manager.snapshot()["automatic"]
     manager.check(False)
-    assert calls == [updates.LATEST]
+    assert calls == [updates.LATEST, DOWNLOAD + "SHA256SUMS", DOWNLOAD + "SHA256SUMS.sig"]
     assert manager.snapshot()["state"] == "available"
     manager.automatic(True)
     assert updates.Updates(ROOT, tmp_path).snapshot()["automatic"]
@@ -111,7 +230,9 @@ def test_unkeyed_build_only_checks_metadata(tmp_path, monkeypatch):
     manager, calls = setup_update(tmp_path, monkeypatch)
     manager.target = None
     manager.key = None
+    manager.status["can_install"] = False
     manager.check(True)
     assert calls == [updates.LATEST]
     assert manager.snapshot()["state"] == "available"
+    assert not manager.snapshot()["manual_only"]
     assert not manager.pending

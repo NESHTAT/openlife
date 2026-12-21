@@ -21,6 +21,7 @@ type Status = {
     latest?: string
     automatic: boolean
     can_install: boolean
+    manual_only?: boolean
     received: number
     size: number
 }
@@ -30,6 +31,7 @@ export function DesktopUpdates({token}:{token:string}) {
     const [pending, setPending] = useState(false)
     const [error, setError] = useState(false)
     const running = info?.state === 'checking' || info?.state === 'downloading'
+    const manualRelease = info?.state === 'available' && info.manual_only
     useEffect(() => {
         if (pending) return
         const c = new AbortController()
@@ -39,9 +41,12 @@ export function DesktopUpdates({token}:{token:string}) {
                 const data = await v2<Status>(token, endpoint, {signal:c.signal})
                 if (c.signal.aborted) return
                 setInfo(data)
+                setError(false)
                 timer = window.setTimeout(refresh, ['checking','downloading'].includes(data.state) ? 1000 : 30000)
             } catch {
-                if (!c.signal.aborted) setError(true)
+                if (c.signal.aborted) return
+                setError(true)
+                timer = window.setTimeout(refresh, 3000)
             }
         }
         void refresh()
@@ -49,10 +54,15 @@ export function DesktopUpdates({token}:{token:string}) {
     }, [token, pending])
 
     async function act(action: string) {
+        let url = `${endpoint}/${action}`
+        if (action === 'download') {
+            if (error || !info?.latest) return
+            url += `?${new URLSearchParams({tag:info.latest, size:String(info.size)})}`
+        }
         setPending(true)
-        setError(false)
         try {
-            setInfo(await v2<Status>(token, `${endpoint}/${action}`, {method:'POST'}))
+            setInfo(await v2<Status>(token, url, {method:'POST'}))
+            setError(false)
         } catch {
             setError(true)
         } finally {
@@ -67,7 +77,8 @@ export function DesktopUpdates({token}:{token:string}) {
                 ? (info.can_install?'Автообновления включены':'Автопроверка включена'):'Проверка вручную'}</p>
             <p className="muted">{info.can_install
                 ? 'При включении OpenLife раз в сутки проверяет GitHub и скачивает подписанные обновления. Установка начнётся после выхода из приложения'
-                : 'Можно проверять новые версии на GitHub раз в сутки. В этой сборке обновления устанавливаются вручную'}</p>
+                : <>Можно проверять новые версии на GitHub раз в сутки.
+                    {info.state !== 'invalid' && ' В этой сборке обновления устанавливаются вручную'}</>}</p>
             <div className="line-actions">
                 <button disabled={pending} onClick={()=>void act(info.automatic?'disable':'enable')}>
                     {info.automatic?'Отключить':'Включить'} {info.can_install?'автообновления':'автопроверку'}
@@ -75,11 +86,13 @@ export function DesktopUpdates({token}:{token:string}) {
                 {!running && info.state !== 'ready' &&
                     <button disabled={pending} onClick={()=>void act('check')}>Проверить сейчас</button>}
             </div>
-            {info.state !== 'idle' && <p role="status">{info.latest && `${info.latest} · `}{messages[info.state]}</p>}
+            {info.state !== 'idle' && <p role="status">{info.latest && `${info.latest} · `}{manualRelease
+                ? 'У обновления нет цифровой подписи. Установить эту версию можно только вручную со страницы выпуска на GitHub'
+                : messages[info.state]}</p>}
             {info.state === 'downloading' && <progress aria-label="Загрузка обновления" value={info.received} max={info.size}/>}
-            {(info.latest || running) && <div className="line-actions">
-                {info.state === 'available' && info.can_install &&
-                    <button disabled={pending} onClick={()=>void act('download')}>Скачать и установить при выходе · {fmtBytes(info.size)}</button>}
+            {info.state !== 'invalid' && (info.latest || running) && <div className="line-actions">
+                {info.state === 'available' && info.can_install && !manualRelease &&
+                    <button disabled={pending || error} onClick={()=>void act('download')}>Скачать и установить при выходе · {fmtBytes(info.size)}</button>}
                 {info.latest && !running && <button disabled={pending} onClick={()=>void act('release')}>Открыть на GitHub</button>}
                 {(running || info.state === 'ready') && <button disabled={pending} onClick={()=>void act('cancel')}>Отменить</button>}
             </div>}

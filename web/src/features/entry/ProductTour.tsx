@@ -105,21 +105,27 @@ export function QuickStart({repository}: {repository:string}) {
     const platform = mobile ? null : detected
     const [system, architecture] = platform?.split(/ (.+)/) ?? []
     const release = `${repository}/releases/download/${desktopTag}`
+    const showReleaseNews = desktopTag === 'v0.12.0'
+    const deploy = `${repository}/blob/main/deploy/README.md`
     const clone = `git clone ${repository}.git\ncd openlife\n`
     const browser = <article className="install-card install-browser">
-        <h3>В браузере</h3>
-        <p>Откройте аудиофайл и добавьте заметки с таймкодами без регистрации</p>
+        <h3>Без установки</h3>
+        <p>Откройте пример встречи или добавьте заметки с таймкодами к своему аудио без регистрации</p>
+        <a className="install-action" href="#example">Открыть демо</a>
         {!mobile && <img src={notebookQR} alt="QR-код для открытия аудиоблокнота на телефоне" width="136" height="136"/>}
         <a className={`install-action${mobile ? ' recommended' : ''}`} href="#notebook">Открыть аудиоблокнот</a>
     </article>
     return <section id="install" className="site-install" aria-label="Установка OpenLife">
         <div className="install-intro">
-            <AudioLines aria-hidden="true" size={56} strokeWidth={2.5}/>
-            <h2>Начните<br/> с OpenLife</h2>
-            <p>{mobile ? 'Делайте заметки на телефоне или скачайте приложение для компьютера' :
-                'Записывайте разговоры и превращайте речь в текст прямо на компьютере'}</p>
-            {desktopTag && <a href={`${repository}/releases/tag/${desktopTag}`}>OpenLife {desktopTag.slice(1)} <ChevronRight size={14}/></a>}
+            <AudioLines aria-hidden="true" size={48} strokeWidth={2.5}/>
+            <h2>Начните с OpenLife</h2>
+            {desktopTag && <a href={`${repository}/releases/tag/${desktopTag}`}>
+                {showReleaseNews ? 'Что нового в 0.12.0' : `OpenLife ${desktopTag.slice(1)}`} <ChevronRight size={14} aria-hidden="true"/>
+            </a>}
         </div>
+        {showReleaseNews && <p className="install-news">
+            Добавили инструкции для своего сервера. Эту и следующую версию нужно устанавливать вручную
+        </p>}
         {mobile && browser}
         <article className="install-card install-desktop">
             <h3>На компьютере</h3>
@@ -140,6 +146,16 @@ export function QuickStart({repository}: {repository:string}) {
                 <a className="install-action recommended" href={`${repository}/actions/workflows/native.yml`}>Тестовые сборки на GitHub</a>
                 <small>Нужен аккаунт GitHub</small>
             </>}
+        </article>
+        <article className="install-card install-server">
+            <h3>Свой сервер</h3>
+            <p>Запустите OpenLife через Docker Compose и работайте в браузере на компьютере и телефоне. Данные хранятся на вашем сервере</p>
+            <a className="install-action" href={deploy}>Инструкция по установке</a>
+            <div className="install-others">
+                <a href={`${deploy}#openlife-на-vps`}>Домен и HTTPS<ChevronRight size={16} aria-hidden="true"/></a>
+                <a href={`${deploy}#модели-и-квоты`}>Модели и квоты<ChevronRight size={16} aria-hidden="true"/></a>
+                <a href={`${deploy}#проверка-и-восстановление`}>Резервные копии<ChevronRight size={16} aria-hidden="true"/></a>
+            </div>
         </article>
         {!mobile && browser}
         <details className="install-guide">

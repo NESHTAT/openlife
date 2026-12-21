@@ -16,6 +16,11 @@ from pathlib import Path
 
 import pgserver
 
+if __package__:
+    from .update_key import build_key, verify_embedded_update
+else:
+    from update_key import build_key, verify_embedded_update
+
 ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT / "desktop/src-tauri"
 VERSION = json.loads((SHELL / "tauri.conf.json").read_bytes())["version"]
@@ -40,12 +45,16 @@ def fetch(path, url, expected):
         raise ValueError(f"{path.name}: checksum mismatch")
 
 
-def model_files(archive, dest):
-    fetch(
-        archive,
-        f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{WHISPER}.tar.bz2",
-        MODEL_SHA,
-    )
+def model_files(archive, dest, *, offline=False):
+    if offline:
+        if digest(archive) != MODEL_SHA:
+            raise ValueError("Local Whisper archive: checksum mismatch")
+    else:
+        fetch(
+            archive,
+            f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{WHISPER}.tar.bz2",
+            MODEL_SHA,
+        )
     dest.mkdir()
     names = {"tiny-encoder.int8.onnx", "tiny-decoder.int8.onnx", "tiny-tokens.txt"}
     with tarfile.open(archive, "r:bz2") as bundle:
@@ -97,22 +106,34 @@ def previous_server(work):
     assets = {
         "darwin": (
             "OpenLife-macOS-arm64.dmg",
-            "bf1a6ed4230d1a6940cb3a0e8aa1e57c08a84786f8f67501f8cf19bcb44345f6",
+            "63cbc976c8c0c1ffe3539b124370e8868840ac2e1f16c627e6234edf2b7be4b1",
         ),
         "win32": (
             "OpenLife-Windows-x64.exe",
-            "39fbf8e4c39bde5b6392d51d27fb9eec8fd89f5a5fbc41f3a924d6c9980d0b96",
+            "0f07d4146c5b4c7a913ffa8ae998efd81fdd2904290282140cecc0978b475531",
         ),
         "linux": (
             "OpenLife-Linux-x64.AppImage",
-            "c14ba18014eb94dfd1939a5269629b71cba836f2bcb9409ab431da81f4a775e0",
+            "74521616b41bf06f1b614001fcb896a06fa7b9aeb8ce238dd4fc6f9410928935",
         ),
     }
     name, checksum = assets[sys.platform]
     installer = work.resolve() / name
-    fetch(installer, f"https://github.com/NESHTAT/openlife/releases/download/v0.10.0/{name}", checksum)
+    fetch(installer, f"https://github.com/NESHTAT/openlife/releases/download/v0.11.0/{name}", checksum)
+    if sys.platform == "linux":
+        installer.chmod(0o700)
+    with installer_server(installer, work) as binary:
+        yield binary
+
+
+@contextmanager
+def installer_server(installer, work):
+    """Mount read-only on Mac; only run installers on disposable hosted runners."""
+    installer = installer.resolve()
+    if sys.platform != "darwin" and os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError("Installer extraction requires a disposable GitHub-hosted runner")
     if sys.platform == "darwin":
-        mount = work.resolve() / "previous"
+        mount = work.resolve() / "mounted"
         run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, installer)
         try:
             yield mount / "OpenLife.app/Contents/MacOS/server/OpenLife"
@@ -124,12 +145,11 @@ def previous_server(work):
             windows_read_access(stage)
             yield stage / "server/OpenLife.exe"
     else:
-        installer.chmod(0o700)
         run(installer, "--appimage-extract", cwd=work, stdout=subprocess.DEVNULL)
         yield work.resolve() / "squashfs-root/server/OpenLife"
 
 
-def package(work, folder, out, speech):
+def package(work, folder, out, speech, public):
     def smoke(binary):
         run(sys.executable, "scripts/smoke_native.py", "--binary", binary, *speech, timeout=240)
         if os.getenv("OPENLIFE_CHECK_UPGRADE") == "1":
@@ -271,18 +291,32 @@ def package(work, folder, out, speech):
                 env={**os.environ, "WEBKIT_DISABLE_DMABUF_RENDERER": "1"},
                 timeout=180,
             )
+    if sys.platform == "darwin" or os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            with installer_server(result, Path(tmp)) as binary:
+                root = binary.parents[1] if os.name == "nt" else Path(tmp)
+                verify_embedded_update(binary.parent / "_internal/desktop-update.json", VERSION, public, root)
     result.with_suffix(result.suffix + ".sha256").write_bytes(f"{digest(result)}  {result.name}\n".encode())
     print(result.name)
 
 
-def build():
+def build(*, output=None, entry=ROOT / "scripts/native_entry.py"):
+    out = ROOT / "dist/native" if output is None else Path(output).resolve()
+    if output is None and entry != ROOT / "scripts/native_entry.py":
+        raise ValueError("Test entry requires an isolated output directory")
     parser = argparse.ArgumentParser()
     parser.add_argument("--weights", type=Path)
     parser.add_argument("--synthetic-speech", type=Path)
     args = parser.parse_args()
-    public = os.getenv("OPENLIFE_UPDATE_PUBLIC_KEY", "").strip()
-    if public and len(bytes.fromhex(public)) != 32:
-        raise ValueError("Expected a hex Ed25519 public key")
+    if output is not None and (not args.weights or not args.weights.is_file()):
+        parser.error("Isolated smoke builds require an existing local --weights archive")
+    if args.weights:
+        args.weights = args.weights.resolve()
+    if args.synthetic_speech:
+        args.synthetic_speech = args.synthetic_speech.resolve()
+    public = build_key()
+    if public and sys.platform != "darwin" and os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError("Keyed Windows/Linux installers require verification on a GitHub-hosted runner")
     os.chdir(ROOT)
     run("cargo", "build", "--release", "--locked", "--manifest-path", SHELL / "Cargo.toml")
     if os.getenv("OPENLIFE_CHECK_UPGRADE") == "1":
@@ -296,7 +330,6 @@ def build():
             "--example",
             "draft_upgrade",
         )
-    out = ROOT / "dist/native"
     out.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -338,7 +371,7 @@ def build():
             "pytest",
             "--exclude-module",
             "pgserver",
-            ROOT / "scripts/native_entry.py",
+            entry,
         )
         folder = work / "dist/OpenLife"
         runtime = folder / "_internal"
@@ -351,12 +384,12 @@ def build():
         shutil.copytree(
             "migrations", runtime / "migrations", ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
         )
-        model_files(args.weights or work / "tiny.tar.bz2", runtime / "whisper")
+        model_files(args.weights or work / "tiny.tar.bz2", runtime / "whisper", offline=output is not None)
         run(sys.executable, "scripts/free-v1-notices.py", folder / "notices")
         for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "NATIVE.md"):
             shutil.copy(name, folder)
         speech = ["--synthetic-speech", args.synthetic_speech] if args.synthetic_speech else []
-        package(work, folder, out, speech)
+        package(work, folder, out, speech, public)
 
 
 if __name__ == "__main__":

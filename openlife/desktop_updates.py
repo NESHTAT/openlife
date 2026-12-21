@@ -138,7 +138,13 @@ class Updates:
         self.lock = threading.RLock()
         self.stop = threading.Event()
         self.pending = None
-        self.status = {"state": "idle", "current": self.current, "can_install": bool(self.target)}
+        self.offer = None
+        self.status = {
+            "state": "idle",
+            "current": self.current,
+            "can_install": bool(self.target),
+            "manual_only": False,
+        }
         failed = self.root / "failed"
         if failed.exists():
             if failed.read_bytes() == self.current.encode():
@@ -161,11 +167,15 @@ class Updates:
     def cancel(self):
         with self.lock:
             self.stop.set()
-            if self.pending:
-                self.pending[0].unlink(missing_ok=True)
-            self.pending = None
+            pending, self.pending = self.pending, None
             if self.status["state"] == "ready":
                 self.status["state"] = "available"
+            if pending:
+                try:
+                    pending[0].unlink(missing_ok=True)
+                except OSError:
+                    # Locked installer files must never keep an installation scheduled.
+                    self.status["state"] = "error"
 
     def schedule(self, done):
         while not done.is_set():
@@ -174,7 +184,7 @@ class Updates:
                     self.start(automatic=True)
             done.wait(3600)
 
-    def start(self, *, automatic=False, download=False):
+    def start(self, *, automatic=False, download=False, confirmation=None):
         with self.lock:
             if self.status["state"] in ("checking", "downloading", "ready"):
                 return
@@ -183,21 +193,43 @@ class Updates:
                 return
             last.touch()
             self.stop.clear()
-            self.status.update(state="checking", latest=None, received=0)
-            threading.Thread(target=self.check, args=(download or automatic,), daemon=True).start()
+            expected = None
+            if download and not automatic:
+                expected = self.offer
+                if (
+                    self.status["state"] != "available"
+                    or not expected
+                    or (confirmation is not None and confirmation != expected[:2])
+                ):
+                    download = False
+            self.status.update(state="checking", latest=None, received=0, manual_only=False)
+            threading.Thread(target=self.check, args=(download or automatic, expected), daemon=True).start()
 
-    def check(self, download):
+    def check(self, download, expected=None):
+        self.offer = None
+        self.status.update(manual_only=False)
         try:
             with httpx.Client(timeout=30, follow_redirects=True, trust_env=False) as client:
-                item = candidate(json.loads(read(client, LATEST, 1024**2)), self.current, self.name)
+                release = json.loads(read(client, LATEST, 1024**2))
+                item = candidate(release, self.current, self.name)
                 if not item:
                     self.status.update(state="current")
                     return
                 tag, size = item
                 self.status.update(latest=tag, size=size)
-                if not download or not self.target:
+                if not self.target or not self.key:
                     self.status.update(state="available")
                     return
+                signatures = [
+                    asset["size"]
+                    for asset in release["assets"]
+                    if asset["state"] == "uploaded" and asset["name"] == "SHA256SUMS.sig"
+                ]
+                if not signatures:
+                    self.status.update(state="available", manual_only=True)
+                    return
+                if signatures != [64]:
+                    raise ValueError("signature")
                 url = f"{RELEASES}/download/{tag}/"
                 if self.stop.is_set():
                     return
@@ -208,6 +240,12 @@ class Updates:
                     read(client, url + "SHA256SUMS.sig", 64),
                     self.name,
                 )
+                if self.stop.is_set():
+                    return
+                self.offer = tag, size, digest
+                if not download or (expected is not None and expected != self.offer):
+                    self.status.update(state="available")
+                    return
                 if shutil.disk_usage(self.root).free < size + 128 * 1024**2:
                     self.status.update(state="space")
                     return
@@ -243,6 +281,8 @@ class Updates:
                     self.status.update(state="idle")
 
     def open_release(self):
+        if self.status["state"] == "invalid":
+            return
         tag = self.status.get("latest")
         if tag and re.fullmatch(r"v\d+\.\d+\.\d+", tag):
             webbrowser.open(f"{RELEASES}/tag/{tag}")
