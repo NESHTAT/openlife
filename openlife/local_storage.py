@@ -145,12 +145,12 @@ local_cache = LocalCache()
 
 @contextmanager
 def media_cache():
-    from redis import Redis
-
     from .config import settings
 
     if settings().desktop_dir:
         yield local_cache
     else:
+        from redis import Redis
+
         with Redis.from_url(settings().redis_url.get_secret_value(), socket_timeout=3) as cache:
             yield cache

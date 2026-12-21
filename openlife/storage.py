@@ -1,8 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
 
-import boto3
-from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from .config import settings
@@ -15,6 +13,9 @@ def s3():
         from .local_storage import LocalObjects
 
         return LocalObjects(cfg.desktop_dir)
+    import boto3
+    from botocore.config import Config
+
     return boto3.client(
         "s3",
         endpoint_url=cfg.s3_endpoint,

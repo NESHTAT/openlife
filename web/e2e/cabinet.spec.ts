@@ -1,4 +1,4 @@
-import {expect, test, type Page} from '@playwright/test'
+import {expect, test, type Page, type Route} from '@playwright/test'
 import {readFile} from 'node:fs/promises'
 
 const origin = process.env.OPENLIFE_E2E_URL ?? 'http://127.0.0.1:8080'
@@ -946,6 +946,60 @@ test('задачи на телефоне: смена статуса, фильт�
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.getByRole('link',{name:'Источник · 0:02'}).click()
   await expect(page.locator('.transcript-line.current')).toContainText(quote)
+})
+
+test('архив: одни пробелы не превращают пустое избранное в неудачный поиск', async ({page}) => {
+  await fixture(page)
+  const titles: (string | null)[] = []
+  await page.route('**/api/v2/conversations?*', route => {
+    titles.push(new URL(route.request().url()).searchParams.get('title'))
+    return route.fulfill({json:[]})
+  })
+  await page.goto(origin+'/app/favorites')
+  const search = page.getByPlaceholder('Найти разговор')
+  await search.fill('План')
+  await expect(page.getByText('Разговоры не найдены')).toBeVisible()
+  await search.fill('   ')
+  await expect(page.getByText('В избранном пока пусто')).toBeVisible()
+  await expect(page.getByRole('button',{name:'Сбросить фильтры'})).toHaveCount(0)
+  expect(titles.slice(-2)).toEqual(['План', null])
+})
+
+test('архив: запоздалый результат поиска не заменяет список после сброса', async ({page}) => {
+  await fixture(page)
+  let hold!: (route: Route) => void
+  const pending = new Promise<Route>(resolve => { hold = resolve })
+  await page.route('**/api/v2/conversations?*', route => {
+    const params = new URL(route.request().url()).searchParams
+    if (params.get('title') === 'Старый') return hold(route)
+    return route.fulfill({json:[record]})
+  })
+  await page.goto(origin+'/app/conversations')
+  const current = page.getByRole('link',{name:record.title,exact:true})
+  await expect(current).toBeVisible()
+  await page.getByPlaceholder('Найти разговор').fill('Старый')
+  const delayed = await pending
+  await page.getByRole('button',{name:'Сбросить фильтры'}).click()
+  await expect(current).toBeVisible()
+  await delayed.fulfill({json:[{...record,id:'old',title:'Старый разговор'}]})
+  // При отмене запроса response() вернёт null.
+  await (await delayed.request().response())?.finished()
+  await expect(page.locator('.conv-title')).toHaveText([record.title])
+})
+
+test('архив: после сброса фильтров с клавиатуры можно сразу набрать новый запрос', async ({page}) => {
+  await fixture(page)
+  await page.goto(origin+'/app/favorites')
+  const search = page.getByPlaceholder('Найти разговор')
+  await search.fill('План')
+  const reset = page.getByRole('button',{name:'Сбросить фильтры'})
+  await reset.focus()
+  await page.keyboard.press('Enter')
+  await expect(reset).toHaveCount(0)
+  await expect(search).toHaveValue('')
+  await expect(search).toBeFocused()
+  await page.keyboard.type('demo')
+  await expect(search).toHaveValue('demo')
 })
 
 test('архив сохраняет фильтры при догрузке и сбрасывает курсор при новом поиске', async ({page}) => {

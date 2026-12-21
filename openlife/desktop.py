@@ -128,10 +128,10 @@ def work(stop):
     from sqlalchemy.orm import Session
 
     from . import diarization, local_speech, voice
+    from .audio_jobs import run_audio
     from .db import engine
     from .scheduler import cleanup_calendar, delete_objects, dispatch, enforce_retention, free
     from .technical import log
-    from .worker import run_audio
 
     cleanup_at = retention_at = 0
     while not stop.is_set():

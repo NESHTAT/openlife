@@ -10,7 +10,6 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime
-from redis import Redis
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -106,6 +105,8 @@ def ready(session: DB):
         if not session.scalar(text("SELECT version_num FROM alembic_version")):
             raise RuntimeError
         if not cfg.desktop_dir:
+            from redis import Redis
+
             with Redis.from_url(
                 cfg.redis_url.get_secret_value(), socket_timeout=2, socket_connect_timeout=2
             ) as redis:
