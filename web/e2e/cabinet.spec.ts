@@ -541,6 +541,59 @@ test('сравнение встреч показывает отмену, дат�
   }
 })
 
+for (const kind of ['people','projects']) test(`карточка ${kind}: изменения по веткам со ссылками на реплики`,async ({page})=>{
+  await fixture(page)
+  if (kind==='people') await page.setViewportSize({width:390,height:844})
+  const key='b'.repeat(64)
+  const records=[1,2,3].map(n=>({id:id.slice(0,-1)+n,title:`Обсуждение ${n}`,date:`2026-03-0${n}T10:00:00Z`}))
+  const first={recording_id:records[0].id,start:12,text:'Запуск в мае'}
+  const middle={recording_id:records[1].id,start:18,text:'Запуск в июне'}
+  const last={recording_id:records[2].id,start:4,text:'Запуск в июле'}
+  const branch={...last,start:24,text:'Запуск в августе'}
+  const other={...middle,text:'Бюджет на июнь'}
+  const revised={...last,start:32,text:'Бюджет на июль'}
+  const a={...first,start:42,text:'Выбрали зал А'}
+  const b={...middle,start:45,text:'Выбрали зал Б'}
+  const cycle=[{...a,previous:b},{...b,previous:a}]
+  if (kind==='projects') cycle.push({...last,start:50,text:'Выбрали зал В',previous:b})
+  const points=[
+    {...first,tags:['change']},
+    ...cycle.map(p=>({...p,tags:['change']})),
+    {...first,text:'Изменили место встречи',tags:['change']},
+    {...last,previous:middle,tags:['change','related']},
+    {...revised,previous:other,tags:['change']},
+    {...middle,previous:first,tags:['change','decision']},
+    {...branch,previous:middle,tags:['change']},
+  ]
+  await page.route(`**/api/v2/connections/${kind}*`,route=>route.fulfill({json:route.request().url().includes('?key=')?
+    {records,tasks:[],points,truncated:false}:[{id:key,name:'Маяк',organization:'',count:3,latest:records[2].date}]}))
+  await page.goto(`${origin}/app/${kind}?key=${key}`)
+  const sections=page.locator('article.connections > section')
+  const changes=sections.filter({has:page.getByRole('heading',{name:'Возможные изменения'})})
+  const groups=changes.locator('.prep')
+  const singles=changes.locator(':scope > a')
+  await expect(singles).toHaveCount(1+cycle.length)
+  await expect(changes.getByRole('link',{name:/Запуск в мае/})).toHaveCount(2)
+  for (const p of cycle) {
+    await expect(singles.filter({hasText:p.text})).toHaveAttribute('href',`/app/conversations/${p.recording_id}?tab=transcript&t=${p.start}`)
+  }
+  await expect(changes.getByRole('link',{name:/Изменили место встречи/})).toHaveCount(1)
+  await expect(groups).toHaveCount(3)
+  for (const chain of [[first,middle,last],[first,middle,branch],[other,revised]]) {
+    const group=groups.filter({hasText:chain[chain.length-1].text})
+    await expect(group.locator(':scope > small')).toHaveText(chain.length===3?
+      ['Ранее по теме','Затем','Позже']:['Ранее по теме','Позже'])
+    const links=group.getByRole('link')
+    await expect(links).toHaveCount(chain.length)
+    for (const [i,p] of chain.entries()) {
+      await expect(links.nth(i)).toContainText(p.text)
+      await expect(links.nth(i)).toHaveAttribute('href',`/app/conversations/${p.recording_id}?tab=transcript&t=${p.start}`)
+    }
+  }
+  const related=sections.filter({has:page.getByRole('heading',{name:'Связанные разговоры'})})
+  await expect(related.getByRole('link')).toHaveCount(2)
+})
+
 test('карточка участника ограничивает поиск, диалог можно продолжить или начать заново',async ({page})=>{
   await fixture(page)
   await page.setViewportSize({width:390,height:844})
