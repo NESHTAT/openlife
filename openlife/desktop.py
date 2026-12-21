@@ -202,13 +202,14 @@ def application(url, dist, shutdown, updates):
         return updates.snapshot()
 
     @app.post("/api/v2/desktop/updates/{action}")
-    def update_action(action: str, user: Owner):
+    def update_action(action: str, user: Owner, tag: str | None = None, size: int | None = None):
         if action in ("enable", "disable"):
             updates.automatic(action == "enable")
             if action == "enable":
                 updates.start(automatic=True)
         elif action in ("check", "download"):
-            updates.start(download=action == "download")
+            confirmation = (tag, size) if tag is not None or size is not None else None
+            updates.start(download=action == "download", confirmation=confirmation)
         elif action == "cancel":
             updates.cancel()
         elif action == "release":

@@ -3,6 +3,7 @@ import json
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -54,6 +55,45 @@ def test_offline_signing_matches_desktop_verifier(tmp_path, monkeypatch):
             == hashlib.sha256(name.encode()).hexdigest()
         )
     original = sig.read_bytes()
+    sig.write_bytes(key.sign(b"OpenLife:v0.0.0\n" + sums))
+    with pytest.raises(SystemExit):
+        run("--verify")
+    sig.write_bytes(original)
+    # Exercise the actual downloader against the offline signer's three-file manifest.
+    manager = desktop_updates.Updates(cli.ROOT, tmp_path)
+    manager.name = desktop_updates.TARGETS["linux", "x86_64"]
+    manager.current = "0.0.0"
+    manager.key = key.public_key()
+    manager.target = tmp_path / "installed.AppImage"
+    manager.target.write_bytes(b"old")
+    assets = [
+        {"name": name, "size": (tmp_path / name).stat().st_size, "state": "uploaded"}
+        for name in [*cli.FILES.values(), "SHA256SUMS", "SHA256SUMS.sig"]
+    ]
+    release = {"tag_name": tag, "draft": False, "prerelease": False, "assets": assets}
+    requested = []
+
+    def respond(request):
+        if str(request.url) == desktop_updates.LATEST:
+            return httpx.Response(200, json=release)
+        name = request.url.path.split("/")[-1]
+        assert name in {"SHA256SUMS", "SHA256SUMS.sig", manager.name}
+        requested.append(name)
+        return httpx.Response(200, content=(tmp_path / name).read_bytes())
+
+    with monkeypatch.context() as patch:
+        client = httpx.Client
+        patch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
+        manager.check(False)
+        assert manager.snapshot()["state"] == "available"
+        assert requested == ["SHA256SUMS", "SHA256SUMS.sig"]
+        manager.check(True)
+        assert manager.snapshot()["state"] == "ready"
+        assert manager.target.read_bytes() == b"old"
+        patch.setattr(sys, "platform", "linux")
+        manager.finish()
+        assert manager.target.read_bytes() == manager.name.encode()
+
     monkeypatch.delenv("OPENLIFE_UPDATE_PUBLIC_KEY")
     with pytest.raises(SystemExit):
         run("--verify")

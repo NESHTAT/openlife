@@ -339,6 +339,93 @@ test('обновления Desktop включаются явно и отменя
   expect(actions).toEqual(['enable','cancel','disable'])
 })
 
+test('Desktop на 390px: ручная установка только для релиза без подписи, повторная проверка возвращает загрузку',async({page})=>{
+  await page.setViewportSize({width:390,height:844})
+  await fixture(page)
+  await page.route('**/api/v2/asr/config',r=>r.fulfill({json:{desktop:true,available:false}}))
+  const actions:string[]=[]
+  const releases=[
+    {state:'available',latest:'v0.5.1',manual_only:true},
+    {state:'invalid',latest:'v0.5.2',manual_only:false},
+    {state:'available',latest:'v0.5.3',manual_only:false},
+    {state:'available',latest:'v0.5.4'},
+  ]
+  let index=0
+  await page.route('**/api/v2/desktop/updates**',r=>{
+    if(r.request().method()==='POST'){
+      const url=new URL(r.request().url())
+      const action=url.pathname.split('/').pop()!
+      actions.push(action)
+      if(action==='check') index++
+      if(action==='download'){
+        expect(url.searchParams.get('tag')).toBe('v0.5.4')
+        expect(url.searchParams.get('size')).toBe('178000000')
+      }
+    }
+    return r.fulfill({json:{current:'0.5.0',automatic:true,can_install:true,received:0,size:178000000,...releases[index]}})
+  })
+  await page.goto(`${origin}/app/settings?section=voice`)
+  const panel=page.locator('.desktop-updates')
+  const status=panel.getByRole('status')
+  const check=panel.getByRole('button',{name:'Проверить сейчас'})
+  const automatic=panel.getByRole('button',{name:'Отключить автообновления'})
+  const download=panel.getByRole('button',{name:/Скачать и установить/})
+  const github=panel.getByRole('button',{name:'Открыть на GitHub'})
+  await expect(status).toContainText(/v0\.5\.1.*нет цифровой подписи.*вручную/)
+  await expect(automatic).toBeEnabled()
+  await expect(download).toHaveCount(0)
+  await expect.poll(()=>panel.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true)
+  await github.click()
+  await check.click()
+  await expect(status).toContainText('Не удалось подтвердить подлинность')
+  await expect(panel).not.toContainText('вручную')
+  await expect(github).toHaveCount(0)
+  await expect(download).toHaveCount(0)
+  await expect(automatic).toBeEnabled()
+  for(const version of ['v0.5.3','v0.5.4']){
+    await check.click()
+    await expect(status).toContainText(`${version} · Доступна новая версия`)
+    await expect(download).toBeEnabled()
+    await expect(automatic).toBeEnabled()
+    await expect.poll(()=>panel.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true)
+  }
+  await download.click()
+  await expect.poll(()=>actions).toEqual(['release','check','check','check','download'])
+})
+
+test('Desktop после сбоя GET блокирует загрузку до повторного получения версии и размера',async({page})=>{
+  await page.setViewportSize({width:390,height:844})
+  await fixture(page)
+  await page.route('**/api/v2/asr/config',r=>r.fulfill({json:{desktop:true,available:false}}))
+  const status={current:'0.5.0',automatic:true,can_install:true,received:0,state:'available',latest:'v0.5.1',size:178000000}
+  let failNextGet=false
+  const downloads:(string|null)[][]=[]
+  await page.route('**/api/v2/desktop/updates**',r=>{
+    const url=new URL(r.request().url())
+    if(r.request().method()==='POST'){
+      if(url.pathname.endsWith('/check')) failNextGet=true
+      if(url.pathname.endsWith('/download')) downloads.push([url.searchParams.get('tag'),url.searchParams.get('size')])
+    }else if(failNextGet){
+      failNextGet=false
+      Object.assign(status,{latest:'v0.5.2+desktop',size:179000001})
+      return r.fulfill({status:503,json:{detail:'temporarily unavailable'}})
+    }
+    return r.fulfill({json:status})
+  })
+  await page.goto(`${origin}/app/settings?section=voice`)
+  const panel=page.locator('.desktop-updates')
+  const download=panel.getByRole('button',{name:/Скачать и установить/})
+  await expect(download).toBeEnabled()
+  await panel.getByRole('button',{name:'Проверить сейчас'}).click()
+  await expect(panel.getByRole('alert')).toBeVisible()
+  await expect(download).toBeDisabled()
+  await expect(panel.getByRole('status')).toContainText('v0.5.2+desktop',{timeout:6000})
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  await expect(download).toBeEnabled()
+  await download.click()
+  await expect.poll(()=>downloads).toEqual([['v0.5.2+desktop','179000001']])
+})
+
 test('загрузка Whisper не переключает модель и не выдаёт согласие',async({page})=>{
   const calls=await fixture(page)
   let active='tiny',installed=false
