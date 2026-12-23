@@ -22,6 +22,7 @@ type Status = {
     automatic: boolean
     can_install: boolean
     manual_only?: boolean
+    installer?: string
     received: number
     size: number
 }
@@ -30,6 +31,7 @@ export function DesktopUpdates({token}:{token:string}) {
     const [info, setInfo] = useState<Status>()
     const [pending, setPending] = useState(false)
     const [error, setError] = useState(false)
+    const [downloadError, setDownloadError] = useState(false)
     const running = info?.state === 'checking' || info?.state === 'downloading'
     const manualRelease = info?.state === 'available' && info.manual_only
     useEffect(() => {
@@ -55,16 +57,18 @@ export function DesktopUpdates({token}:{token:string}) {
 
     async function act(action: string) {
         let url = `${endpoint}/${action}`
-        if (action === 'download') {
+        if (action === 'download' || action === 'installer') {
             if (error || !info?.latest) return
             url += `?${new URLSearchParams({tag:info.latest, size:String(info.size)})}`
         }
+        setDownloadError(false)
         setPending(true)
         try {
             setInfo(await v2<Status>(token, url, {method:'POST'}))
             setError(false)
         } catch {
-            setError(true)
+            if (action === 'installer') setDownloadError(true)
+            else setError(true)
         } finally {
             setPending(false)
         }
@@ -87,9 +91,17 @@ export function DesktopUpdates({token}:{token:string}) {
                     <button disabled={pending} onClick={()=>void act('check')}>Проверить сейчас</button>}
             </div>
             {info.state !== 'idle' && <p role="status">{info.latest && `${info.latest} · `}{manualRelease
-                ? 'У обновления нет цифровой подписи. Установить эту версию можно только вручную со страницы выпуска на GitHub'
+                ? 'У обновления нет цифровой подписи. Установить эту версию можно только вручную'
                 : messages[info.state]}</p>}
             {info.state === 'downloading' && <progress aria-label="Загрузка обновления" value={info.received} max={info.size}/>}
+            {info.state === 'available' && (!info.can_install || manualRelease) && info.installer && <>
+                <p className="muted" style={{overflowWrap:'anywhere'}}>{info.installer} · {fmtBytes(info.size)}</p>
+                <p className="muted">Скачайте файл через браузер. Сверьте SHA-256 на странице выпуска, сохраните резервную копию и завершите OpenLife перед установкой</p>
+                <div className="line-actions">
+                    <button disabled={pending || error} onClick={()=>void act('installer')}>Скачать через браузер</button>
+                </div>
+                {downloadError && <p role="alert">Не удалось открыть загрузку. Проверьте версию снова или откройте выпуск на GitHub</p>}
+            </>}
             {info.state !== 'invalid' && (info.latest || running) && <div className="line-actions">
                 {info.state === 'available' && info.can_install && !manualRelease &&
                     <button disabled={pending || error} onClick={()=>void act('download')}>Скачать и установить при выходе · {fmtBytes(info.size)}</button>}

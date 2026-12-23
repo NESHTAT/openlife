@@ -214,6 +214,9 @@ def application(url, dist, shutdown, updates):
             updates.cancel()
         elif action == "release":
             updates.open_release()
+        elif action == "installer":
+            if not updates.open_installer(tag, size):
+                raise HTTPException(409, "installer_unavailable")
         else:
             raise HTTPException(404, "unknown_action")
         return updates.snapshot()
