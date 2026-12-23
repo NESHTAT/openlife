@@ -245,7 +245,15 @@ def main():
     ):
         raise RuntimeError("Close OpenLife before testing")
     with socket.socket() as check:
-        check.bind(("127.0.0.1", 18083))
+        # A previous window smoke can leave closed Linux connections in TIME_WAIT.
+        # Only proceed if the kernel explicitly reports that no service is listening.
+        check.settimeout(10)
+        try:
+            check.connect(("127.0.0.1", 18083))
+        except ConnectionRefusedError:
+            pass
+        else:
+            raise RuntimeError("The Desktop port is occupied")
     key = Ed25519PrivateKey.generate()
     raw = key.public_key().public_bytes_raw()
     os.environ.update(
