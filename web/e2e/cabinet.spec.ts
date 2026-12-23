@@ -310,6 +310,35 @@ test('фоновый режим Desktop предлагает Mini один ра�
   await expect(hints).not.toBeChecked()
 })
 
+test('ручная загрузка через браузер подтверждает выпуск и не запускает установку',async({page})=>{
+  await page.setViewportSize({width:390,height:844})
+  await fixture(page)
+  await page.route('**/api/v2/asr/config',r=>r.fulfill({json:{desktop:true,available:false}}))
+  const actions:string[]=[]
+  const status={current:'0.12.1',automatic:false,can_install:false,state:'available',latest:'v0.12.2',size:178000000,installer:'OpenLife-Windows-x64.exe'}
+  await page.route('**/api/v2/desktop/updates**',r=>{
+    if(r.request().method()==='POST'){
+      const url=new URL(r.request().url())
+      actions.push(url.pathname.split('/').pop()+url.search)
+      if(actions.length===1)return r.fulfill({status:409,json:{detail:'installer_unavailable'}})
+    }
+    return r.fulfill({json:status})
+  })
+  await page.goto(`${origin}/app/settings?section=voice`)
+  const panel=page.locator('.desktop-updates')
+  const button=panel.getByRole('button',{name:'Скачать через браузер'})
+  await expect(panel).toContainText(status.installer)
+  await expect(panel).toContainText('SHA-256')
+  await expect(panel.getByRole('button',{name:/установить при выходе/})).toHaveCount(0)
+  await button.focus()
+  await page.keyboard.press('Enter')
+  await expect(panel.getByRole('alert')).toContainText('Не удалось открыть загрузку')
+  await button.click()
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  expect(actions).toEqual(Array(2).fill('installer?tag=v0.12.2&size=178000000'))
+  expect(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true)
+})
+
 test('обновления Desktop включаются явно и отменяются без выхода',async({page})=>{
   await fixture(page)
   await page.route('**/api/v2/asr/config',r=>r.fulfill({json:{desktop:true,available:false}}))

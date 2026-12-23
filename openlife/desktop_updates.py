@@ -143,6 +143,7 @@ class Updates:
             "state": "idle",
             "current": self.current,
             "can_install": bool(self.target),
+            "installer": self.name,
             "manual_only": False,
         }
         failed = self.root / "failed"
@@ -202,7 +203,7 @@ class Updates:
                     or (confirmation is not None and confirmation != expected[:2])
                 ):
                     download = False
-            self.status.update(state="checking", latest=None, received=0, manual_only=False)
+            self.status.update(state="checking", latest=None, size=0, received=0, manual_only=False)
             threading.Thread(target=self.check, args=(download or automatic, expected), daemon=True).start()
 
     def check(self, download, expected=None):
@@ -277,8 +278,25 @@ class Updates:
             self.status.update(state="error")
         finally:
             with self.lock:
-                if self.stop.is_set():
+                if self.stop.is_set() and self.status["state"] in ("checking", "downloading"):
                     self.status.update(state="idle")
+
+    def open_installer(self, tag, size):
+        """Only open the exact manual download displayed by the current check."""
+        with self.lock:
+            if (
+                self.status["state"] != "available"
+                or (self.target and not self.status["manual_only"])
+                or not tag
+                or not re.fullmatch(r"v\d+\.\d+\.\d+", tag)
+                or self.name not in TARGETS.values()
+                or tag != self.status.get("latest")
+                or not size
+                or size != self.status.get("size")
+            ):
+                return False
+            url = f"{RELEASES}/download/{tag}/{self.name}"
+        return webbrowser.open(url)
 
     def open_release(self):
         if self.status["state"] == "invalid":

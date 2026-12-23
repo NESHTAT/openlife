@@ -1,8 +1,9 @@
-"""Exercise two disposable macOS builds against a synthetic loopback release."""
+"""Exercise two disposable desktop builds against a synthetic loopback release."""
 
 import hashlib
 import json
 import os
+import platform
 import secrets
 import shutil
 import socket
@@ -11,7 +12,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import chdir
+from contextlib import chdir, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
@@ -22,7 +23,7 @@ from openlife.desktop_updates import TARGETS
 from scripts import build_native as build
 from scripts.smoke_native import launch, tone
 
-NAME = TARGETS["darwin", "arm64"]
+NAME = TARGETS[sys.platform, platform.machine().lower()]
 VERSION = build.VERSION
 PREVIEW = VERSION + "-preview.1"
 TAG = "v" + VERSION
@@ -84,16 +85,66 @@ def wait_for(client, state):
     raise TimeoutError(state)
 
 
-def exercise(root, app):
+@contextmanager
+def installation(image, root):
+    with build.installer_server(image, root) as binary:
+        if sys.platform == "win32":
+            yield binary, binary.parent / "_internal/desktop-update.json"
+            return
+        if sys.platform == "linux":
+            os.environ.update(APPIMAGE=str(image.resolve()), APPDIR=str(binary.parents[1]))
+            yield binary, image
+            return
+        app = root / "OpenLife.app"
+        subprocess.run(["ditto", binary.parents[3], app], check=True)
     binary = app / "Contents/MacOS/server/OpenLife"
-    config = binary.parent / "_internal/desktop-update.json"
+    yield binary, binary.parent / "_internal/desktop-update.json"
+
+
+def command(binary):
+    if sys.platform == "win32":
+        # Inno waits for the parent of the service. Give it a short-lived launcher.
+        return [
+            sys.executable,
+            "-c",
+            "import subprocess,sys;sys.exit(subprocess.call(sys.argv[1:]))",
+            str(binary),
+        ]
+    return [str(binary)]
+
+
+def exercise(root, binary, config):
     profile = root / "profile"
     profile.mkdir()
     credentials = {"username": "demo", "password": secrets.token_urlsafe(24)}
     audio = tone()
     before = build.digest(config)
-    for action in ("cancel", "damage", "install", "restart"):
-        with launch([str(binary)], profile) as client:
+    snapshot = root / "snapshot"
+    original = root / "original"
+    if sys.platform == "darwin":
+        original = original / "OpenLife.app/Contents/MacOS"
+        subprocess.run(["ditto", binary.parents[3], original.parents[1]], check=True)
+    else:
+        shutil.copytree(binary.parents[1], original, symlinks=True)
+    if sys.platform == "linux":
+        shutil.copy2(config, root / "previous.AppImage")
+    for action in ("cancel", "damage", "install", "restart", "rollback"):
+        if action == "damage":
+            shutil.copytree(profile, snapshot)
+        if action == "restart" and sys.platform == "linux":
+            updated = root / "updated"
+            updated.mkdir()
+            build.run(config, "--appimage-extract", cwd=updated, stdout=subprocess.DEVNULL)
+            binary = updated / "squashfs-root/server/OpenLife"
+            os.environ["APPDIR"] = str(binary.parents[1])
+        if action == "rollback":
+            binary = original / "server" / binary.name
+            profile = snapshot
+            if sys.platform == "win32":
+                build.windows_read_access(original)
+            elif sys.platform == "linux":
+                os.environ.update(APPDIR=str(original), APPIMAGE=str(root / "previous.AppImage"))
+        with launch(command(binary), profile) as client:
             method = "register" if action == "cancel" else "login"
             token = (
                 client.post("/api/v1/auth/" + method, json=credentials)
@@ -141,6 +192,9 @@ def exercise(root, app):
             assert client.get(media).raise_for_status().content == audio
             if action == "restart":
                 print("Updated server reports target version, login and audio OK")
+                continue
+            if action == "rollback":
+                print("Rollback to previous server and profile snapshot, login and audio OK")
                 return
             client.post(API + "/check").raise_for_status()
             offer = wait_for(client, "available")
@@ -159,27 +213,67 @@ def exercise(root, app):
                     first = stream.read(1)[0]
                     stream.seek(0)
                     stream.write(bytes([first ^ 1]))
+        if action == "install" and sys.platform == "win32":
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline:
+                try:
+                    if build.digest(config) != before:
+                        # The installer executable remains locked until Inno completes.
+                        staged.rename(staged.with_suffix(".completed"))
+                        break
+                except OSError:
+                    pass
+                time.sleep(1)
+            else:
+                raise TimeoutError("Inno did not complete")
+            build.windows_read_access(binary.parents[1])
         assert (build.digest(config) != before) == (action == "install")
         print(f"Signed update {action} at shutdown OK", flush=True)
 
 
 def main():
-    if sys.platform != "darwin" or not __debug__ or os.getenv("OPENLIFE_CHECK_UPGRADE") == "1":
-        raise RuntimeError("Run on Mac with assertions enabled and without the CI upgrade flag")
-    if subprocess.run(["pgrep", "-x", "OpenLife"], stdout=subprocess.DEVNULL).returncode != 1:
+    hosted = os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
+    if (
+        not __debug__
+        or os.getenv("OPENLIFE_CHECK_UPGRADE") == "1"
+        or (sys.platform != "darwin" and not hosted)
+    ):
+        raise RuntimeError("Requires assertions and a disposable runner outside macOS")
+    if (
+        sys.platform == "darwin"
+        and subprocess.run(["pgrep", "-x", "OpenLife"], stdout=subprocess.DEVNULL).returncode != 1
+    ):
         raise RuntimeError("Close OpenLife before testing")
     with socket.socket() as check:
-        check.bind(("127.0.0.1", 18083))
+        # A previous window smoke can leave closed Linux connections in TIME_WAIT.
+        # Only proceed if the kernel explicitly reports that no service is listening.
+        check.settimeout(10)
+        try:
+            check.connect(("127.0.0.1", 18083))
+        except ConnectionRefusedError:
+            pass
+        else:
+            raise RuntimeError("The Desktop port is occupied")
     key = Ed25519PrivateKey.generate()
     raw = key.public_key().public_bytes_raw()
     os.environ.update(
         OPENLIFE_UPDATE_PUBLIC_KEY=raw.hex(), OPENLIFE_UPDATE_KEY_SHA256=hashlib.sha256(raw).hexdigest()
     )
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(
+        dir=Path(os.environ["LOCALAPPDATA"]) / "Programs" if os.name == "nt" else None
+    ) as tmp:
         root = Path(tmp).resolve()
+        if hosted and len(sys.argv) == 1:
+            weights = root / "tiny.tar.bz2"
+            build.fetch(
+                weights,
+                f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{build.WHISPER}.tar.bz2",
+                build.MODEL_SHA,
+            )
+            sys.argv.extend(["--weights", str(weights)])
         with chdir(Path.cwd()):
             build.build(output=root / "next")
-        image = "OpenLife-preview-macOS-arm64.dmg"
+        image = NAME.replace("OpenLife-", "OpenLife-preview-").replace("-x64.", "-x86_64.")
         files = release_files(root / "next" / image, key)
         with ThreadingHTTPServer(("127.0.0.1", 0), handler(files)) as server:
             url = f"http://127.0.0.1:{server.server_port}"
@@ -200,12 +294,10 @@ def main():
                     build.build(output=root / "previous", entry=entry)
             finally:
                 build.VERSION = VERSION
-            app = root / "OpenLife.app"
-            with build.installer_server(root / "previous" / image, root) as binary:
-                subprocess.run(["ditto", binary.parents[3], app], check=True)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
-                exercise(root, app)
+                with installation(root / "previous" / image, root) as (binary, config):
+                    exercise(root, binary, config)
             finally:
                 server.shutdown()
 

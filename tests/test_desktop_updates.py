@@ -27,6 +27,34 @@ def release(tag="v0.6.0"):
     }
 
 
+@pytest.mark.parametrize("unsigned", [False, True])
+def test_browser_installer_requires_current_manual_offer(tmp_path, monkeypatch, unsigned):
+    metadata = release()
+    if unsigned:
+        metadata["assets"].pop()
+    manager, _ = setup_update(tmp_path, monkeypatch, metadata=metadata)
+    opened = []
+    monkeypatch.setattr(updates.webbrowser, "open", lambda url: opened.append(url) or True)
+    if not unsigned:
+        manager.key = manager.target = None
+    manager.check(False)
+    assert not manager.open_installer("v0.5.0", len(PAYLOAD))
+    assert not manager.open_installer("v0.6.0", 1)
+    assert not manager.open_installer("v0.6.0/other", len(PAYLOAD))
+    assert not opened
+    assert manager.open_installer("v0.6.0", len(PAYLOAD))
+    assert opened == [DOWNLOAD + NAME]
+    assert manager.pending is None
+
+
+@pytest.mark.parametrize("fault", ["", "signature", "network"])
+def test_browser_cannot_bypass_signed_installer(tmp_path, monkeypatch, fault):
+    manager, _ = setup_update(tmp_path, monkeypatch, fault)
+    monkeypatch.setattr(updates.webbrowser, "open", lambda _: pytest.fail("unexpected manual download"))
+    manager.check(False)
+    assert not manager.open_installer("v0.6.0", len(PAYLOAD))
+
+
 def test_only_new_complete_stable_desktop_releases():
     assert updates.candidate(release("v0.5.0"), "0.5.0-preview.1", NAME)
     assert updates.candidate(release("v0.10.0"), "0.9.9", NAME)
