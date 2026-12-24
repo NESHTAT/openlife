@@ -1,103 +1,107 @@
 <div align="center">
 
+**English** · [Русский](README.ru.md)
+
 <img src="web/public/favicon.svg" width="56" alt="">
 
 # OpenLife
 
-**Из разговора — в решения и задачи**
+**Turn conversations into decisions and tasks**
 
-AI-помощник для встреч от [НЕШТАТ](https://neshtat.ru/ru/)<br>
-Работает на компьютере без Docker или в браузере на вашем сервере
+An AI meeting assistant from [NESHTAT](https://neshtat.ru/).<br>
+Run it on your computer without Docker or use a browser with your own server.
 
-[**Открыть демо**](https://openlife.neshtat.ru/) · [Скачать с GitHub](https://github.com/NESHTAT/openlife/releases) · [Установить у себя](#быстрый-старт) · [Дорожная карта](https://github.com/NESHTAT/openlife/issues/13) · [Apache 2.0](LICENSE)
+[**Open demo**](https://openlife.neshtat.ru/) · [Downloads](https://github.com/NESHTAT/openlife/releases) · [Self-host](#quick-start) · [Roadmap](https://github.com/NESHTAT/openlife/issues/13) · [Apache 2.0](LICENSE)
 
-[![OpenLife — открыть интерактивный пример встречи](.github/assets/mini-site.png)](https://openlife.neshtat.ru/)
+[![Open an interactive sample meeting](.github/assets/mini-site.png)](https://openlife.neshtat.ru/)
 
 </div>
 
-**[Desktop и Mini](NATIVE.md)** — запись микрофона и системного звука, голосовой чат по памяти, четыре модели Whisper и локальный AI без Docker. [Скачать стабильную версию для macOS, Windows и Linux](https://github.com/NESHTAT/openlife/releases/latest) · [Что изменилось](CHANGELOG.md)
+**[Desktop and Mini](NATIVE.md)** record microphone and system audio and support voice chat about past conversations, four Whisper models and local AI without Docker. [Stable builds for macOS, Windows and Linux](https://github.com/NESHTAT/openlife/releases/latest) · [Changelog](CHANGELOG.md)
 
-**[Свой сервер](deploy/README.md)** — доступ с компьютера и телефона через браузер. [Docker Compose](#быстрый-старт) · [Домен и HTTPS](deploy/README.md#openlife-на-vps) · [Модели](deploy/README.md#модели-и-квоты) · [Резервные копии](deploy/README.md#проверка-и-восстановление)
+**[Self-hosted](deploy/README.md)** runs in a desktop or mobile browser. [Docker Compose](#quick-start) · [Domain and HTTPS](deploy/README.md#openlife-на-vps) · [Models](deploy/README.md#модели-и-квоты) · [Backups](deploy/README.md#проверка-и-восстановление)
 
-**[Без установки](https://openlife.neshtat.ru/#example)** — изучите пример встречи или откройте [аудиоблокнот](https://openlife.neshtat.ru/#notebook). Файл и заметки обрабатываются в браузере.
+**[No installation](https://openlife.neshtat.ru/#example)** — explore a sample meeting or open the [audio notebook](https://openlife.neshtat.ru/#notebook). Your file and notes stay in the browser.
 
-### Что нового в 0.13.0
+### What’s new in 0.13.0
 
-Перед переносом на другой компьютер проверьте файл `.openlife`: **Настройки → Аккаунт → Резервная копия → Проверить**. Введите пароль копии. Desktop локально проверит архив и контрольные суммы аудио, покажет размер файла и количество записей, стенограмм, отметок и задач. Данные текущего аккаунта не изменятся.
+Before moving to another computer, check your `.openlife` file under **Settings → Account → Backup → Verify**. Enter the backup password. Desktop checks the archive and audio checksums locally and shows the file size and counts of recordings, transcripts, bookmarks and tasks. Your current account stays intact.
 
-Переходите с 0.12.1? В «Настройки → Записи и память → Обновления OpenLife» нажмите «Проверить сейчас» и «Скачать через браузер» или [выберите установщик на сайте](https://openlife.neshtat.ru/#install). Сверьте SHA-256 и [сохраните профиль для отката](NATIVE.md#переход-с-0121-и-откат). Установка остаётся ручной.
+Upgrading from 0.12.1? Under **Settings → Recordings and memory → OpenLife updates**, select **Check now** and **Download in browser**, or [choose an installer](https://openlife.neshtat.ru/#install). Verify SHA-256 and [save your profile for rollback](NATIVE.md#переход-с-0121-и-откат). Installation is manual.
 
-## Возможности OpenLife
+## What you can do
 
-Спросите «Что мне сегодня нужно сделать?» или «Как менялся срок запуска за последние три встречи?». Из ответа можно перейти к исходным репликам. В разделе «Задачи → Обещания» можно отобрать обещания по сроку и посмотреть, кому вы их дали.
+Ask “What should I do today?” or “How has the launch deadline changed over the last three meetings?” Follow the answer back to the original words. Under **Tasks → Promises**, filter commitments by deadline and see who you made them to.
 
-В диктофоне при разрешённом распознавании черновая расшифровка появляется по ходу записи. Фрагменты обычно занимают 2–5 секунд, к этому добавляется время обработки. После остановки нажмите на таймкод, чтобы прослушать фразу. Если сеть недоступна, в предварительном тексте возможны пропуски; звук продолжает записываться локально.
+With speech recognition enabled, the recorder shows a draft transcript as you speak. Segments usually cover 2–5 seconds, plus processing time. After recording, click a timestamp to listen. A network outage may leave gaps in the draft while audio continues recording locally.
 
-С `compose.diarization.yaml` OpenLife сравнивает голоса на своём сервере. Номера спикеров предварительные, при неуверенном совпадении метка может отсутствовать. Временные векторы для сравнения хранятся в оперативной памяти процесса API отдельно для каждой записи и владельца, очищаются по завершении предпросмотра или через две минуты без обновлений. Черновик не добавляет реплики в память.
+With `compose.diarization.yaml`, your server compares voices. Speaker numbers are provisional, and uncertain matches may have no label. The API keeps temporary voice vectors in process memory, isolated by recording and owner, until preview ends or after two minutes without updates. Draft speech does not enter memory.
 
-В «Мой день → Календарь встреч» добавьте встречу вручную или импортируйте `.ics` из Apple Calendar, Google Calendar или Outlook. Это однократный импорт разовых событий со временем на ближайший год, до 100 за раз. После проверки сервер получает названия и время, без адресов участников и описаний. Повторяющиеся и целодневные события пропускаются. Встречу можно связать с человеком или проектом прямо в карточке. Напоминание появится в кабинете за 10 минут, прошедшие события очищаются примерно через сутки.
+In **My day → Meeting calendar**, add a meeting or import an `.ics` file from Apple Calendar, Google Calendar or Outlook. Each import accepts up to 100 one-time events with start times in the coming year. After review, the server receives titles and times, excluding attendee addresses and descriptions. Recurring and all-day events are skipped. Link an event to a person or project on its card. An in-app reminder appears ten minutes before the meeting. Past events expire after about a day.
 
-С 05:00 до 12:00 по местному времени на главной появляется **Утренняя сводка**. В ней видны ближайшая встреча сегодня, до трёх личных задач и до двух обещаний для проверки. Если план пуст, сводка скрыта.
+From 05:00 to noon local time, the **Morning briefing** shows today’s next meeting, up to three personal tasks and two promises to review. It stays hidden when empty.
 
-Раскройте **К встрече** в сводке или у одной из трёх ближайших встреч в календаре. Для связанного человека или проекта OpenLife подберёт решения, вопросы и обещания из подтверждённых реплик, а также открытые задачи с исполнителями и сроками. Если договорённость могла измениться, сравните её с формулировкой «Ранее». Нажмите на цитату, чтобы открыть расшифровку по таймкоду. Подборка работает без языковой модели.
+Expand **Meeting prep** in the briefing or on one of the next three calendar events. For a linked person or project, OpenLife finds decisions, questions and promises in confirmed speech, plus open tasks with owners and deadlines. Compare possible changes against **Previously**. Click a quote to jump to the transcript. No language model is required.
 
-В чате «Голосовой режим» после отдельного подтверждения автоматически отправляет фрагменты речи сервису расшифровки и задаёт вопросы в выбранном режиме. Пауза около секунды завершает вопрос. Русский голос устройства можно перебить. Микрофон выключается по кнопке «Стоп», при скрытии вкладки или через 10 минут. Для проверки текста перед отправкой используйте обычную диктовку.
+After separate confirmation, **Voice mode** sends speech segments to the transcription service and asks questions in the selected mode. A pause of about one second ends a question. You can interrupt the device’s Russian voice. The microphone turns off when you press Stop, hide the tab or reach ten minutes. Use regular dictation to review text before sending.
 
 <details>
-<summary>Включить локальный смысловой поиск</summary>
+<summary>Enable local semantic search</summary>
 
-После базовой настройки выполните в корне проекта (Python 3.11+):
+After initial setup, run from the project root with Python 3.11+:
 
 ```bash
 python3 scripts/prepare-local-search.py
 docker compose -f compose.yaml -f compose.search.yaml up -d --wait --build
 ```
 
-Скрипт загружает [multilingual MiniLM](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) (Apache-2.0, около 128 МБ), проверяет SHA-256 и сохраняет файлы в `.local/search`. Для совместного запуска с разделением голосов добавьте `-f compose.diarization.yaml` перед `-f compose.search.yaml` и задайте каталог голосовых моделей. Сохраняйте набор файлов Compose при обновлениях.
+The script downloads [multilingual MiniLM](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) (Apache-2.0, about 128 MB), verifies SHA-256 and saves files in `.local/search`. For speaker separation, add `-f compose.diarization.yaml` before `-f compose.search.yaml` and configure the voice model directory. Use the same Compose files for updates.
 
-Запросы и новые подтверждённые реплики кодируются на CPU сервера, в том числе в режиме «Без AI». Для существующего архива оператор запускает `docker compose -f compose.yaml -f compose.search.yaml exec api python -m openlife.reindex --owner UUID` с идентификатором владельца, разрешившего обработку. Поиск учитывает первые 128 токенов фразы. Близость по смыслу и возможные изменения решений — подсказки для сверки с источниками. При продолжении чата до 100 прошлых ответов того же диалога, режима, модели, периода и набора разговоров помогают ранжировать актуальные источники локально.
+The server CPU encodes queries and newly confirmed speech even in **No AI** mode. To index an existing archive, the operator runs `docker compose -f compose.yaml -f compose.search.yaml exec api python -m openlife.reindex --owner UUID` with the consenting owner’s ID. Search considers the first 128 tokens per phrase. Check suggested matches and changes against the source. When chat resumes, up to 100 previous answers from the same conversation, mode, model, period and recording selection help rank sources locally.
 
 </details>
 
-## Попробуйте без регистрации
+## Try it without signing up
 
-**Кто обещал отправить афишу в печать и к какому сроку?** Откройте [пример встречи](https://openlife.neshtat.ru/#example), нажмите на таймкод и сверьте поручение с исходной репликой. Протокол можно исправить и скачать в TXT.
+**Who promised to send the poster to print, and by when?** Open the [sample meeting](https://openlife.neshtat.ru/#example), click a timestamp and compare the task with the original statement. Edit the minutes and download a TXT file.
 
-В [аудиоблокноте](https://openlife.neshtat.ru/#notebook) можно слушать свой файл и делать заметки с таймкодами. Аудио и заметки остаются в браузере. Скачайте их до закрытия вкладки. Автоматическая расшифровка доступна после установки на свой сервер.
+In the [audio notebook](https://openlife.neshtat.ru/#notebook), play your own file and add timestamped notes. Audio and notes stay in your browser. Download your notes before closing the tab. For automatic transcription, install OpenLife on your server or use Desktop.
 
 <details>
-<summary>Запустить демо локально</summary>
+<summary>Run the demo locally</summary>
 
-Понадобится Node.js 22 с npm. Из корня репозитория:
+With Node.js 22 and npm, run from the repository root:
 
 ```bash
 npm --prefix web ci
 npm --prefix web run demo
 ```
 
-Откройте адрес из терминала. Встреча вымышленная, ключи моделей не нужны.
+Open the address printed in the terminal. The meeting is fictional. No model keys are needed.
 </details>
 
-## OpenLife на вашем сервере
+## OpenLife on your server
 
-![OpenLife на компьютере и телефоне: загрузка файла, запись с микрофона, недавние разговоры и избранное на вымышленных данных](.github/assets/workspace.png)
+![Desktop and mobile views with upload, microphone, recent recordings and fictional favorites](.github/assets/workspace.png)
 
-- **Запись и расшифровка.** Запишите разговор с микрофона или загрузите аудио и видео. Подключите разделение голосов, чтобы различать участников.
-- **Протокол.** Выберите шаблон, сверьте решения с записью и скачайте документ в Word.
-- **Поиск и вопросы к AI.** Найдите фразу в архиве или задайте вопрос о встрече. Перейдите к исходной реплике, чтобы проверить ответ.
-- **Поручения.** Соберите задачи из разных встреч в одном списке, следите за сроками и отмечайте выполненные.
-- **Мой день.** Посмотрите решения, поручения и открытые вопросы за день, с начала недели или месяца. Подтвердите свои реплики в расшифровке, чтобы задавать уточняющие вопросы по нескольким разговорам.
-- **План дня.** Спросите «Что мне сегодня нужно сделать?» в общем чате. OpenLife покажет просроченные и сегодняшние личные задачи, важные задачи без срока и предстоящие встречи до местной полуночи. Обещания из подтверждённых реплик без срока появятся для проверки через три дня. Из ответа можно перейти к записи или в календарь. Для сводки не нужна внешняя модель.
-- **Личные обещания.** Откройте «Задачи → Обещания» или спросите «Что и кому я обещал?». OpenLife ищет явные обещания в подтверждённых репликах без внешнего AI. Получатель указывается, если в реплике распознано обращение по имени участника, роли или `@нику`. «Что я обещал сегодня?» отбирает разговоры по дате записи, а «Обещания на сегодня» — задачи по сроку в вашем часовом поясе. Есть фильтры «Просрочено» и «Без срока». Нажмите на обещание, чтобы перейти к исходной реплике. Выполненные, отклонённые и отменённые задачи исключаются из списка.
-- **Люди и проекты.** Укажите участников и проект при загрузке встречи. Имена с одинаковой организацией группируются вместе, поэтому у тёзок стоит уточнить фамилию. Для автоматической привязки проекта подходит подтверждённая реплика вида «Обсудили проект „Галерея“». Сопоставление изменений по общим словам — подсказка для проверки по источникам.
-- **Поиск и чат.** `⌘ K` или `Ctrl K` открывает поиск по архиву, людям и проектам. Локальный поиск учитывает словоформы и словарь близких понятий. Для векторного поиска в режиме AI нужен провайдер эмбеддингов и проиндексированные реплики. История показывает до 200 последних запросов по памяти. При возобновлении диалога по умолчанию выбран режим «Без AI». Для уточнения в той же модели и периоде используются до двух предыдущих вопросов.
-- **Голос.** Диктовка до 30 секунд требует разрешения на расшифровку и подтверждения адреса сервиса. Временный файл удаляется после обработки, текст остаётся в поле до отправки. Для озвучивания нужен локальный русский голос с поддержкой Web Speech API.
+- **Recording and transcription.** Record from the microphone or upload audio or video. Enable speaker separation to distinguish participants.
+- **Minutes.** Choose a template, check decisions against the recording and download a Word document.
+- **Search and AI questions.** Find a phrase or ask about a meeting. Open the source statement to verify the answer.
+- **Tasks.** Track assignments across meetings, check deadlines and mark tasks complete.
+- **My day.** Review decisions, tasks and open questions for today, the week or the month so far. Confirm your statements in the transcript to ask follow-up questions across conversations.
+- **Daily plan.** Ask what to do today. Chat lists overdue personal tasks, tasks due today, important undated tasks and meetings before local midnight. Undated promises from confirmed speech come up for review after three days. Follow links to the recording or calendar. No external model is needed.
+- **Personal promises.** Open **Tasks → Promises** or ask what you promised and to whom. Local rules find explicit commitments in confirmed speech and identify recipients by participant name, role or `@handle` when possible. “What did I promise today?” uses the recording date; “Promises due today” uses the deadline in your time zone. Filter by overdue or undated, then click to verify. Completed, rejected and canceled tasks are excluded.
+- **People and projects.** Add people and a project when uploading. Matching names at the same organization are grouped, so add surnames where needed. A confirmed statement such as `Обсудили проект „Галерея“` (We discussed the Gallery project) can link a project automatically. Verify word-based matches against the source.
+- **Search and chat.** Press `⌘ K` or `Ctrl K` to search recordings, people and projects. Local search accounts for word forms and related concepts. AI vector search requires an embedding provider and indexed speech. History shows up to 200 recent memory queries. Resuming defaults to **No AI**. Follow-ups with the same model and period use up to two previous questions.
+- **Voice.** Dictation lasts up to 30 seconds and requires transcription permission and confirmation of the service address. Temporary audio is deleted after processing. Text stays in the input until sent. Playback needs a local Russian voice with Web Speech API support.
 
-Вы выбираете, где хранить записи, как долго их сохранять и каким моделям передавать аудио и текст. Для обработки внутри своей сети подключите локальные модели.
+You control recording storage, retention and which models receive audio or text. Connect local models to keep processing inside your network.
 
-## Быстрый старт
+<a id="быстрый-старт"></a>
 
-Для Community нужны Git, Python 3 и Docker Compose. Достаточно логина и пароля, почтовый сервер не нужен.
+## Quick start
+
+Community requires Git, Python 3 and Docker Compose. A username and password are enough; no mail server is required.
 
 ```bash
 git clone https://github.com/NESHTAT/openlife.git
@@ -105,61 +109,68 @@ cd openlife
 python3 scripts/configure.py
 ```
 
-Для расшифровки и автоматических протоколов [подключите модели](deploy/README.md#модели-и-квоты) в созданном `.env`. Затем запустите OpenLife:
+For transcription and automatic minutes, [configure models](deploy/README.md#модели-и-квоты) in the generated `.env`. Start OpenLife:
 
 ```bash
 docker compose up -d --build --wait
 ```
 
-Откройте **<http://localhost:8080>**. Если регистрация разрешена, сразу появится форма создания аккаунта. Если аккаунт уже есть, нажмите «Войти». [Пример встречи](http://localhost:8080/example) доступен без регистрации.
+Open **<http://localhost:8080>**. If registration is enabled, create an account or select **Sign in**. The [example meeting](http://localhost:8080/example) works without registration.
 
-## Центр моделей
+## Model center
 
-Откройте **Настройки → Модели AI**, выберите Groq, OpenAI, Gemini или OpenRouter, вставьте ключ и нажмите **Проверить и подключить**. OpenLife проверяет ключ и получает каталог моделей. Наличие модели в каталоге не гарантирует, что тариф разрешает вызовы или модель поддерживает потоковый JSON. Для Groq нужен доступ к Whisper Large V3 или Turbo. При обновлении с предыдущей версии нажмите **Обновить список моделей**, чтобы загрузить новые варианты без повторного ввода ключа.
+Under **Settings → AI models**, choose Groq, OpenAI, Gemini or OpenRouter, enter a key and select **Check and connect**. OpenLife verifies the key and fetches the catalog. A listing does not guarantee plan access or streaming JSON support. Groq needs Whisper Large V3 or Turbo access. After upgrading, refresh the model list without re-entering your key.
 
-Последнее подключение становится активным. Можно выбрать разные модели одного провайдера для чата и анализа. Чат начинается в режиме «Без AI», выбранная модель стоит первой среди вариантов AI. Для расшифровки используется личный Groq или серверный ASR, независимо от провайдера чата. Аудио, фрагменты текста и автоматические протоколы требуют отдельных разрешений. При замене или удалении ключа разрешения сбрасываются. Удаление из OpenLife не отзывает ключ у провайдера.
+The latest connection becomes active. Choose different models from one provider for chat and analysis. Chat starts in **No AI** mode, with your selection first among AI options. Transcription uses personal Groq or server ASR independently of chat. Audio, text excerpts and automatic minutes require separate permissions. Replacing or removing a key resets permissions. Removing a key in OpenLife does not revoke it at the provider.
 
-Для Ollama установите нужные модели и задайте на сервере `OPENLIFE_OLLAMA_URL`, например `http://192.168.10.20:11434/v1`, и `OPENLIFE_PRIVATE_PROVIDER_IPS='["192.168.10.20"]'`. Пересоздайте API и обработчик записей. В кабинете выберите Ollama и нажмите **Подключить Ollama**. Ключи других сервисов этому серверу не передаются. Выбор Ollama не меняет место обработки аудио.
+For Ollama, install the models and set `OPENLIFE_OLLAMA_URL` on the server, for example `http://192.168.10.20:11434/v1`, with `OPENLIFE_PRIVATE_PROVIDER_IPS='["192.168.10.20"]'`. Recreate the API and worker. Select Ollama and **Connect Ollama**. Other providers’ keys are not sent to Ollama. Audio processing stays where it was configured.
 
-В «Расходах чата» показаны сохранённые запросы AI за 30 дней и токены, о которых сообщил провайдер. Укажите тарифы за миллион входных и выходных токенов для оценки стоимости. Сумма не включает протоколы, аудио и запросы без сохранённой статистики.
+**Chat costs** lists saved AI requests over 30 days and provider-reported tokens. Enter prices per million input and output tokens for an estimate. Minutes, audio and requests without saved statistics are excluded.
 
-Ключ действует только для вашего аккаунта и заменяет серверные настройки чата и распознавания. Он хранится в PostgreSQL в зашифрованном виде (AES-256-GCM). При новой установке `scripts/configure.py` создаёт `OPENLIFE_MODEL_VAULT_KEY` в `.env`. Для существующей установки один раз выполните `python3 scripts/enable-model-keys.py` и пересоберите сервисы с обычным набором файлов Compose. API и обработчику записей нужен один и тот же секрет. Храните резервную копию `.env` отдельно от базы: без него личные ключи придётся подключить заново.
+Personal keys override server defaults for your account and are stored encrypted in PostgreSQL (AES-256-GCM). New installations generate `OPENLIFE_MODEL_VAULT_KEY` in `.env` via `scripts/configure.py`. For existing installations, run `python3 scripts/enable-model-keys.py` once and rebuild with your usual Compose files. The API and worker need the same secret. Back up `.env` separately from the database or you’ll need to reconnect personal keys if it is lost.
 
-В диктофоне переключатель **Главное** показывает реплики с решениями, обещаниями, сроками, задачами и вопросами. Метки ставятся по локальным правилам, без дополнительных запросов к языковой модели, и не создают задач автоматически.
+In the recorder, **Highlights** filters for decisions, promises, deadlines, tasks and questions. Local rules apply labels without extra model requests or automatic task creation.
 
-## Итоги недели по проектам
+## Weekly project review
 
-Откройте **Мой день → Неделя** или «Прошлая неделя» на главной. Обзор охватывает встречи с понедельника по выбранную дату в местном часовом поясе. Если указать проект при загрузке встречи, он получит приоритет. В остальных случаях OpenLife ищет название в подтверждённых репликах, например «проект Галерея». Если найдено несколько проектов, встреча остаётся только в общих итогах.
+Open **My day → Week** or **Last week** on the home page. The review runs from Monday through the selected date in local time. An explicit project takes precedence over names found in confirmed speech. Ambiguous meetings only appear in the overall summary.
 
-В начале каждого проекта показаны открытые поручения со сроком на следующей календарной неделе. Ниже — возможные изменения, решения, другие открытые задачи, вопросы и выполненные поручения. Статусы актуальны на момент просмотра: «Выполнено» не означает, что задачу закрыли именно на этой неделе. Нажмите на пункт, чтобы открыть расшифровку по таймкоду. Обзор формируется без языковой модели.
+Each project starts with open tasks due next calendar week, then possible changes, decisions, other open tasks, questions and completed tasks. Status reflects the present, so a completed task may have closed outside that week. Click an item to open the timestamped transcript. No language model is needed.
 
-## Хронология
+## Timeline
 
-В разделе **Хронология** выберите день, неделю с понедельника или календарный месяц. Лента использует часовой пояс браузера. Фильтр показывает разговоры, встречи, решения, задачи, отметки, память, события или активные цели по дате последнего изменения. Нажмите на запись, чтобы открыть источник, нужную реплику, цель или встречу. Календарные события доступны, пока они хранятся в календаре.
+Choose a day, Monday-based week or calendar month in your browser’s time zone. Filter conversations, meetings, decisions, tasks, bookmarks, memories, events or active goals by last change. Click to open the source, statement, goal or meeting. Calendar entries remain available while stored in the calendar.
 
-## Персональная память и встречи
+## Personal memory and meetings
 
-В меню аккаунта откройте **Персональная память → Добавить**. Выберите цель, привычку или предпочтение. Три последние активные цели видны на главной. Если указать тему, например «Выставка», заметка появится рядом с подходящей встречей в календаре и на главной. Тема сопоставляется как отдельное слово или фраза без учёта регистра с названием встречи или связанного проекта, именем участника. Архивные заметки скрыты из сводок.
+Under **Personal memory → Add**, choose a goal, habit or preference. The last three active goals appear on the home page. A topic such as “Exhibition” brings the note into matching calendar and home page meetings. Matching uses a whole word or phrase, ignoring case, in meeting titles, linked projects and participant names. Archived notes stay out of summaries.
 
-Для трёх ближайших встреч OpenLife также подбирает реплики из подтверждённой памяти и открытые поручения, если встреча связана с человеком или проектом. По таймкоду можно перейти к разговору. Подбор выполняется на сервере OpenLife без обращения к внешней модели. Заметки входят в экспорт данных и удаляются при отзыве согласия на обработку.
+For the next three meetings linked to a person or project, the server also finds confirmed statements and open tasks without an external model. Follow timestamps to the conversation. Notes are included in data exports and deleted when processing consent is withdrawn.
 
-## Напоминания
+## Reminders
 
-Колокольчик в кабинете показывает до трёх открытых задач со сроком не позднее завтра, два обещания из подтверждённых реплик старше 72 часов без срока и одну активную цель, которую вы не меняли неделю. Для задач учитываются статусы «Принято» и «В работе». Поручения с указанным исполнителем не считаются личными. Из напоминания можно открыть исходную реплику или цель.
+The bell shows up to three accepted or in-progress personal tasks due by tomorrow, two undated promises older than 72 hours from confirmed speech and one active goal unchanged for a week. Tasks with an explicit assignee are excluded. Open the original statement or goal from a reminder.
 
-В колокольчике нажмите **Выполнено**, чтобы закрыть задачу или обещание. **Задать срок** превращает обещание без срока в принятую задачу с выбранной датой. **Перенести срок** меняет дату существующей задачи. Если задача уже изменилась, откройте колокольчик заново и проверьте актуальные данные.
+Choose **Done** to close a task or promise. **Set deadline** turns an undated promise into an accepted task. **Reschedule** changes an existing due date. If the task has changed, reopen the bell to refresh.
 
-Напоминание можно отложить до начала следующего дня или на семь календарных дней в часовом поясе браузера. Отсрочка действует на всех устройствах аккаунта и не меняет сроки и статусы. Список обновляется при открытии колокольчика, возвращении во вкладку и каждые пять минут в открытом кабинете. Внешняя модель и системные уведомления для этого не нужны.
+Snooze until the next day or for seven calendar days in your browser’s time zone. Snoozing applies across devices without changing deadlines or status. Reminders refresh when you open the bell, return to the tab or every five minutes while the app is open. They need no external model or system notifications.
 
-## Документация
+## Documentation
 
-- [Развёртывание для команды](deploy/README.md) — домен, HTTPS, разделение голосов и резервные копии.
-- [Разработка и проверки](CONTRIBUTING.md) — локальный запуск с Vite, тесты и порядок отправки изменений.
-- [Сообщить о проблеме безопасности](SECURITY.md) — как связаться с разработчиками приватно.
-- [Лицензия Apache 2.0](LICENSE) и [лицензии компонентов](THIRD_PARTY_NOTICES.md).
+- [Team deployment](deploy/README.md) — domains, HTTPS, speaker separation and backups.
+- [Development and checks](CONTRIBUTING.md) — Vite, tests and contributions.
+- [Report a security issue privately](SECURITY.md).
+- [Apache 2.0](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
-## Развитие OpenLife
+## OpenLife roadmap
 
-[Что уже выпущено](https://github.com/NESHTAT/openlife/releases) · [План развития](https://github.com/NESHTAT/openlife/issues/13) · [Подготовка мобильной беты](https://github.com/NESHTAT/openlife/milestone/1)
+[Releases](https://github.com/NESHTAT/openlife/releases) · [Roadmap](https://github.com/NESHTAT/openlife/issues/13) · [Mobile beta](https://github.com/NESHTAT/openlife/milestone/1)
 
-Есть сценарий, которого не хватает? [Предложите идею](https://github.com/NESHTAT/openlife/issues/new?template=feature.yml) на вымышленном примере, без личных данных.
+[Suggest a feature](https://github.com/NESHTAT/openlife/issues/new?template=feature.yml) with a fictional example free of personal data.
+
+## Key terms
+
+- **ASR** — automatic speech recognition converts recorded speech into text.
+- **Diarization** — grouping speech by speaker without necessarily identifying people by name.
+- **Timestamp** — a time reference linking a passage to its place in a recording.
+- **Embedding** — a numeric representation of text used to find similar meanings.
