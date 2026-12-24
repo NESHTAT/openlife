@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from openlife import desktop_updates
 
 
-def test_offline_signing_matches_desktop_verifier(tmp_path, monkeypatch):
+def test_offline_signing_matches_desktop_verifier(tmp_path, monkeypatch, capsys):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     import sign_native as cli
 
@@ -43,6 +43,9 @@ def test_offline_signing_matches_desktop_verifier(tmp_path, monkeypatch):
     monkeypatch.setenv(
         "OPENLIFE_UPDATE_PUBLIC_KEY", Ed25519PrivateKey.generate().public_key().public_bytes_raw().hex()
     )
+    run("--key", str(pem), "--fingerprint")
+    assert capsys.readouterr().out.strip() == hashlib.sha256(key.public_key().public_bytes_raw()).hexdigest()
+    assert not sig.exists()
     with pytest.raises(SystemExit):
         run("--key", str(pem))
     assert not sig.exists()

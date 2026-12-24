@@ -105,7 +105,11 @@ export function QuickStart({repository}: {repository:string}) {
     const platform = mobile ? null : detected
     const [system, architecture] = platform?.split(/ (.+)/) ?? []
     const release = `${repository}/releases/download/${desktopTag}`
-    const showReleaseNews = desktopTag === 'v0.12.1' || desktopTag === 'v0.12.0'
+    const news:Record<string,string> = {
+        'v0.13.0':'Проверьте пароль и целостность резервной копии в настройках Desktop без восстановления данных',
+        'v0.12.1':'В 0.12.1 следующий выпуск можно скачать из настроек Desktop через браузер. Установите обновление вручную',
+        'v0.12.0':'Добавили инструкции для своего сервера. Эту и следующую версию нужно устанавливать вручную',
+    }
     const deploy = `${repository}/blob/main/deploy/README.md`
     const clone = `git clone ${repository}.git\ncd openlife\n`
     const browser = <article className="install-card install-browser">
@@ -120,14 +124,10 @@ export function QuickStart({repository}: {repository:string}) {
             <AudioLines aria-hidden="true" size={48} strokeWidth={2.5}/>
             <h2>Начните с OpenLife</h2>
             {desktopTag && <a href={`${repository}/releases/tag/${desktopTag}`}>
-                {showReleaseNews ? `Что нового в ${desktopTag.slice(1)}` : `OpenLife ${desktopTag.slice(1)}`} <ChevronRight size={14} aria-hidden="true"/>
+                {news[desktopTag] ? `Что нового в ${desktopTag.slice(1)}` : `OpenLife ${desktopTag.slice(1)}`} <ChevronRight size={14} aria-hidden="true"/>
             </a>}
         </div>
-        {showReleaseNews && <p className="install-news">
-            {desktopTag === 'v0.12.1'
-                ? 'В 0.12.1 следующий выпуск можно скачать из настроек Desktop через браузер. Установите обновление вручную'
-                : 'Добавили инструкции для своего сервера. Эту и следующую версию нужно устанавливать вручную'}
-        </p>}
+        {news[desktopTag] && <p className="install-news">{news[desktopTag]}</p>}
         {mobile && browser}
         <article className="install-card install-desktop">
             <h3>На компьютере</h3>

@@ -6,6 +6,7 @@ import {recorder} from '../../recorder'
 import './backup.css'
 
 const endpoint='/desktop/backup'
+const modes=[['create','Создать'],['verify','Проверить'],['restore','Восстановить']] as const
 type Summary={counts:Record<string,number>;bytes:number;waiting:number}
 const messages:Record<string,string>={
     audio_key_unavailable:'Нет доступа к системному хранилищу ключей · Проверьте раздел «Безопасность»',
@@ -22,7 +23,9 @@ const messages:Record<string,string>={
 
 export function Backup({token}:{token:string}){
     const [info,setInfo]=useState<Summary>()
-    const [restore,setRestore]=useState(false)
+    const [mode,setMode]=useState<typeof modes[number][0]>('create')
+    const reading=mode!=='create'
+    const checking=mode==='verify'
     const [busy,setBusy]=useState(false)
     const [note,setNote]=useState('')
     const [revision,reload]=useState(0)
@@ -41,18 +44,24 @@ export function Backup({token}:{token:string}){
         const form=e.currentTarget
         const data=new FormData(form)
         const password=data.get('password')
-        if(!restore && password!==data.get('repeat')){setNote('Пароли не совпадают');return}
+        if(!reading && password!==data.get('repeat')){setNote('Пароли не совпадают');return}
         const file=data.get('archive')
-        if(restore && (!(file instanceof File)||!file.size)){setNote('Выберите файл копии');return}
+        if(reading && (!(file instanceof File)||!file.size)){setNote('Выберите файл копии');return}
         setBusy(true)
         setNote('')
-        form.reset()
+        if(reading) (form.elements.namedItem('password') as HTMLInputElement).value=''
+        else form.reset()
         try{
-            if(restore && file instanceof File){
+            if(reading && file instanceof File){
                 const body=new Blob([JSON.stringify({password})+'\n',file],{type:'application/octet-stream'})
-                const result=await v2<Pick<Summary,'counts'>>(token,endpoint+'/restore',{method:'POST',body})
+                const result=await v2<Pick<Summary,'counts'|'bytes'>>(token,`${endpoint}/${mode}`,{method:'POST',body})
+                if(checking){
+                    const c=result.counts
+                    setNote(`Копия проверена · ${fmtBytes(result.bytes)} · Записи: ${c.recordings} · Стенограммы: ${c.transcripts} · Отметки: ${c.conversation_marks} · Задачи: ${c.tasks} · Данные аккаунта не изменены`)
+                    return
+                }
                 setNote(`Данные восстановлены · Записей: ${result.counts.recordings}`)
-                setRestore(false)
+                setMode('create')
                 reload(n=>n+1)
             }else{
                 const result=await v2<{filename:string;bytes:number}>(token,endpoint,json('POST',{password}))
@@ -66,28 +75,30 @@ export function Backup({token}:{token:string}){
     return <section className="setting desktop-backup">
         <h3><Archive size={17}/>Резервная копия</h3>
         <p className="muted">Перенесите данные этого аккаунта на другой компьютер в одном зашифрованном файле</p>
-        <div className="backup-mode">
-            {[false,true].map(value=><button key={String(value)} disabled={busy} aria-pressed={restore===value}
-                onClick={()=>{setRestore(value);setNote('')}}>
-                <Selection group="backup-mode" active={restore===value}>{value?'Восстановить':'Создать копию'}</Selection>
+        <div className="backup-mode" role="group" aria-label="Действие с копией">
+            {modes.map(([value,label])=><button key={value} disabled={busy} aria-pressed={mode===value}
+                onClick={()=>{setMode(value);setNote('')}}>
+                <Selection group="backup-mode" active={mode===value}>{label}</Selection>
             </button>)}
         </div>
-        {!restore && counts && info && <>
+        {!reading && counts && info && <>
             <p>Записи: {counts.recordings} · Стенограммы: {counts.transcripts} · Отметки: {counts.conversation_marks} · Задачи: {counts.tasks}</p>
             <p className="muted">Включены протоколы, подтверждения памяти, заметки и история чата · Около {fmtBytes(info.bytes)}</p>
             <p className="muted">Ключи сервисов, сеансы, голосовой профиль и модели останутся на этом устройстве</p>
             <p className="muted">Активная запись и черновики не попадут в копию. Сначала завершите и сохраните их в разделе «Запись»</p>
         </>}
-        {restore?<p>На новом компьютере зарегистрируйте один пустой аккаунт и разрешите обработку данных в «Записи и память». Облачные подключения не переносятся</p>:
+        {checking?<p>Проверьте пароль, целостность архива и аудио на этом компьютере. Данные не будут восстановлены или заменены</p>:
+            reading?<p>На новом компьютере зарегистрируйте один пустой аккаунт и разрешите обработку данных в «Записи и память». Облачные подключения не переносятся</p>:
             <p>Файл сохранится в «Загрузки → OpenLife». Храните пароль отдельно от копии — восстановить его нельзя</p>}
-        {(!counts||!!info?.waiting) && <button disabled={busy} onClick={()=>reload(n=>n+1)}>Обновить состав копии</button>}
-        {!!info?.waiting && <small>{messages.backup_wait}</small>}
-        <form className="settings-form" key={String(restore)} onSubmit={submit}>
-            {restore && <label>Файл OpenLife<input name="archive" type="file" accept=".openlife" required disabled={busy}/></label>}
+        {!checking && (!counts||!!info?.waiting) && <button disabled={busy} onClick={()=>reload(n=>n+1)}>Обновить состав копии</button>}
+        {!checking && !!info?.waiting && <small>{messages.backup_wait}</small>}
+        {!idle && <p>Сначала завершите и сохраните текущую запись</p>}
+        <form className="settings-form" key={mode} onSubmit={submit} onChange={()=>setNote('')}>
+            {reading && <label>Файл OpenLife<input name="archive" type="file" accept=".openlife" required disabled={busy}/></label>}
             <label>Пароль копии<input name="password" type="password" minLength={12} maxLength={256} placeholder="Не менее 12 символов" autoComplete="off" disabled={busy} required/></label>
-            {!restore && <label>Повторите пароль<input name="repeat" type="password" autoComplete="off" disabled={busy} required/></label>}
-            <button className="solid" disabled={busy||!idle||!counts||!!info?.waiting}>
-                {busy?'Проверяем данные…':restore?'Восстановить из файла':'Зашифровать и сохранить'}
+            {!reading && <label>Повторите пароль<input name="repeat" type="password" autoComplete="off" disabled={busy} required/></label>}
+            <button className="solid" disabled={busy||!idle||(!checking&&(!counts||!!info?.waiting))}>
+                {busy?'Проверяем данные…':checking?'Проверить файл':reading?'Восстановить из файла':'Зашифровать и сохранить'}
             </button>
         </form>
         {note&&<p role="status">{note}</p>}

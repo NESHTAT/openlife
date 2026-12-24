@@ -43,7 +43,7 @@ def encrypt(file, password, blocks):
     verify(file, password)
 
 
-def verify(file, password):
+def verify(file, password, *, check_access=None):
     file.seek(0)
     header = file.read(HEADER)
     size = file.seek(0, os.SEEK_END) - HEADER - TAG
@@ -58,6 +58,8 @@ def verify(file, password):
         reader.authenticate_additional_data(header)
         remaining = size
         while remaining:
+            if check_access:
+                check_access()
             data = file.read(min(remaining, BLOCK))
             if not data:
                 raise ValueError

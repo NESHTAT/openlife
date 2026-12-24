@@ -12,6 +12,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from desktop_release import FILES, ROOT
+from update_key import fingerprint
 
 
 def main():
@@ -22,11 +23,14 @@ def main():
     parser.add_argument("--tag")
     parser.add_argument("--directory", type=Path)
     parser.add_argument("--public", action="store_true")
+    parser.add_argument("--fingerprint", action="store_true", help="Print SHA-256 of the public key only")
     args = parser.parse_args()
     expected = os.getenv("OPENLIFE_UPDATE_PUBLIC_KEY", "").strip()
-    if args.public and not args.key:
-        parser.error("--public requires --key")
-    if not args.public and not re.fullmatch("[a-fA-F0-9]{64}", expected):
+    if (args.public or args.fingerprint) and not args.key:
+        parser.error("--public and --fingerprint require --key")
+    if args.public and args.fingerprint:
+        parser.error("Choose either --public or --fingerprint")
+    if not (args.public or args.fingerprint) and not re.fullmatch("[a-fA-F0-9]{64}", expected):
         parser.error("Set OPENLIFE_UPDATE_PUBLIC_KEY to the trusted build key")
     if args.key:
         if args.key.resolve().is_relative_to(ROOT):
@@ -38,6 +42,9 @@ def main():
         if not isinstance(key, Ed25519PrivateKey):
             parser.error("Expected an Ed25519 key")
         public = key.public_key().public_bytes_raw()
+        if args.fingerprint:
+            print(fingerprint(public.hex()))
+            return
         if args.public:
             print(public.hex())
             return
