@@ -293,6 +293,7 @@ def check(command, state, audio, expect_speech, dialog=False, hour=False, previo
         assert c.post(lock).raise_for_status().json()["locked"]
         assert c.get(meeting).status_code == 423
         assert c.get("/api/v2/desktop/backup").status_code == 423
+        assert c.post("/api/v2/desktop/backup/verify").status_code == 423
         assert c.get(url).status_code == 423
         assert c.post(lock + "/activity").json()["locked"]
         assert c.post(lock + "/unlock", json={"password": "wrong"}).status_code == 401
@@ -350,6 +351,13 @@ def check(command, state, audio, expect_speech, dialog=False, hour=False, previo
         archive = (state / "backups" / result["filename"]).read_bytes()
         assert len(archive) == result["bytes"] and secret["password"].encode() not in archive
         assert saved[0]["label"].encode() not in archive
+        check = backup + "/verify"
+        payload = json.dumps(secret).encode() + b"\n" + archive
+        assert c.post(check, content=payload[:-1]).status_code == 422
+        report = c.post(check, content=payload).raise_for_status().json()
+        assert report == {"counts": c.get(backup).json()["counts"], "bytes": len(archive)}
+        assert c.get(url).content == audio
+        print("Read-only verification on populated account OK")
         if protect:
             c.delete("/api/v1/auth/account").raise_for_status()
             assert not list((state / "audio-keys").iterdir())
@@ -364,7 +372,13 @@ def check(command, state, audio, expect_speech, dialog=False, hour=False, previo
         def restore(data, key=secret):
             return c.post(backup + "/restore", content=json.dumps(key).encode() + b"\n" + data)
 
-        assert restore(archive, {"password": secrets.token_urlsafe(24)}).status_code == 422
+        wrong = {"password": secrets.token_urlsafe(24)}
+        assert c.post(check, content=json.dumps(wrong).encode() + b"\n" + archive).status_code == 422
+        previous_protection = c.get(protection).json()["state"]
+        assert c.post(check, content=payload).raise_for_status().json() == report
+        assert c.get(protection).json()["state"] == previous_protection
+        assert c.get(backup).json()["counts"]["recordings"] == 0
+        assert restore(archive, wrong).status_code == 422
         assert restore(archive[:-1]).status_code == 422
         assert restore(archive[:8] + b"\x7f" + archive[9:]).json()["detail"] == "backup_version"
         assert restore(archive[:-1] + bytes([archive[-1] ^ 1])).status_code == 422

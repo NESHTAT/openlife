@@ -310,6 +310,38 @@ test('фоновый режим Desktop предлагает Mini один ра�
   await expect(hints).not.toBeChecked()
 })
 
+test('проверка архива без восстановления: неверный пароль, повтор и смена файла',async({page})=>{
+  await page.setViewportSize({width:390,height:844})
+  await page.addInitScript(()=>Object.assign(window,{__OPENLIFE_DESKTOP__:true,__TAURI_INTERNALS__:{invoke:async()=>{}}}))
+  await fixture(page)
+  const paths:string[]=[]
+  const counts={recordings:2,transcripts:1,conversation_marks:3,tasks:4}
+  await page.route('**/api/v2/desktop/backup**',r=>{
+    if(r.request().method()==='GET')return r.fulfill({json:{counts,bytes:1024,waiting:1}})
+    paths.push(new URL(r.request().url()).pathname)
+    if(paths.length===1)return r.fulfill({status:422,json:{detail:'backup_invalid'}})
+    return r.fulfill({json:{counts,bytes:4096}})
+  })
+  await page.goto(`${origin}/app/settings?section=account`)
+  const panel=page.locator('.desktop-backup').filter({hasText:'Резервная копия'})
+  await panel.getByRole('button',{name:'Проверить',exact:true}).click()
+  const file=panel.getByLabel('Файл OpenLife')
+  const password=panel.getByLabel('Пароль копии')
+  await file.setInputFiles({name:'sample.openlife',mimeType:'application/octet-stream',buffer:Buffer.from('fixture')})
+  await password.fill('wrong-synthetic')
+  await password.press('Enter')
+  await expect(panel.getByRole('status')).toContainText('Неверный пароль')
+  await expect(password).toHaveValue('')
+  await password.fill('synthetic-only')
+  await panel.getByRole('button',{name:'Проверить файл'}).click()
+  await expect(panel.getByRole('status')).toContainText('Записи: 2 · Стенограммы: 1 · Отметки: 3 · Задачи: 4')
+  await expect(password).toHaveValue('')
+  await file.setInputFiles([])
+  await expect(panel.getByRole('status')).toHaveCount(0)
+  expect(paths).toEqual(Array(2).fill('/api/v2/desktop/backup/verify'))
+  expect(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true)
+})
+
 test('ручная загрузка через браузер подтверждает выпуск и не запускает установку',async({page})=>{
   await page.setViewportSize({width:390,height:844})
   await fixture(page)

@@ -199,16 +199,29 @@ def convert(table, row, user):
     return row
 
 
-def unpack(reader, session, user, staging):
+def unpack(reader, session, user, staging, *, check_access=None):
+    # A verification pass has neither a database session nor a destination store.
+    if (session is None) != (staging is None):
+        raise ValueError
     info = reader.row()
+    if not isinstance(info, dict) or not isinstance(info.get("counts"), dict):
+        raise ValueError
     counts = info["counts"]
     if set(counts) != set(FIELDS) or any(type(n) is not int or n < 0 for n in counts.values()):
         raise ValueError
-    secret = audio_vault.owner_key(settings().desktop_dir, user, create=info.get("protected") is True)
-    if info["name"] and not session.get(User, user).name:
-        session.get(User, user).name = info["name"]
+    if not isinstance(info["name"], (str, type(None))) or type(info.get("protected", False)) is not bool:
+        raise ValueError
+    secret = None
+    if session is not None:
+        secret = audio_vault.owner_key(settings().desktop_dir, user, create=info.get("protected") is True)
+        if info["name"] and not session.get(User, user).name:
+            session.get(User, user).name = info["name"]
     recordings = set()
     for name in FIELDS:
+        if check_access:
+            check_access()
+        if not counts[name]:
+            continue
         table = Base.metadata.tables[name]
         batch = []
         for _ in range(counts[name]):
@@ -216,7 +229,13 @@ def unpack(reader, session, user, staging):
             if "recording_id" in row and row["recording_id"] not in recordings:
                 raise ValueError
             if name == "recordings":
-                if row["status"] not in FINAL or not 0 < row["size_bytes"] <= MAX_FILE:
+                if (
+                    row["status"] not in FINAL
+                    or type(row["size_bytes"]) is not int
+                    or not 0 < row["size_bytes"] <= MAX_FILE
+                    or not isinstance(row["id"], UUID)
+                    or row["id"] in recordings
+                ):
                     raise ValueError
                 recordings.add(row["id"])
                 # Retention starts on this computer; keep the original meeting time.
@@ -229,13 +248,19 @@ def unpack(reader, session, user, staging):
                         digest.update(part)
                         yield part
 
-                staging.write(key, row["size_bytes"], chunks(), secret, row["sha256"] if secret else None)
+                if staging is None:
+                    for _ in chunks():
+                        pass
+                else:
+                    staging.write(key, row["size_bytes"], chunks(), secret, row["sha256"] if secret else None)
                 if digest.hexdigest() != row["sha256"]:
                     raise ValueError
                 wave = reader.row()
-                if wave is not None:
+                if wave is not None and staging is not None:
                     data = json.dumps(wave).encode()
                     staging.write(key + "/peaks.json", len(data), [data], secret)
+            if session is None:
+                continue
             batch.append(row)
             if len(batch) == 128:
                 session.execute(table.insert(), batch)
@@ -246,9 +271,9 @@ def unpack(reader, session, user, staging):
     return counts
 
 
-def install(request, current, archive, secret, size):
+def install(current, archive, secret, size, check_access):
     directory = settings().desktop_dir
-    blocks = verify(archive, secret.password.get_secret_value())
+    blocks = verify(archive, secret.password.get_secret_value(), check_access=check_access)
     space(directory, size)
     with Session(engine()) as session, TemporaryDirectory(dir=directory) as temp:
         user = current.user_id
@@ -265,7 +290,7 @@ def install(request, current, archive, secret, size):
         ):
             raise HTTPException(409, "backup_not_empty")
         staging = LocalObjects(Path(temp))
-        counts = unpack(Reader(blocks), session, user, staging)
+        counts = unpack(Reader(blocks), session, user, staging, check_access=check_access)
         root = LocalObjects(directory)
         installed = []
         try:
@@ -273,7 +298,7 @@ def install(request, current, archive, secret, size):
                 dest = root.root / src.name
                 os.link(src, dest)
                 installed.append(dest)
-            require_unlocked(request, current)
+            check_access()
             session.commit()
         except BaseException:
             for dest in installed:
@@ -282,17 +307,31 @@ def install(request, current, archive, secret, size):
         return {"counts": counts}
 
 
-@router.post("/restore")
-async def restore(request: Request, current: LoginSession):
+def inspect_archive(current, archive, secret, check_access):
+    blocks = verify(archive, secret.password.get_secret_value(), check_access=check_access)
+    counts = unpack(Reader(blocks), None, current.user_id, None, check_access=check_access)
+    check_access()
+    return {"counts": counts, "bytes": archive.seek(0, os.SEEK_END)}
+
+
+async def receive(request, current, *, inspect_only):
+    guard = request.app.state.desktop_lock
+    generation = guard.unlocked_generation(current)
+
+    def check_access():
+        if guard.unlocked_generation(current) != generation:
+            raise HTTPException(423, "desktop_locked")
+
     size = int(request.headers.get("content-length", "0"))
     if not 0 < size <= MAX_FILE + 4097:
         raise HTTPException(413, "backup_large")
     directory = settings().desktop_dir
     with operation(), TemporaryFile(dir=directory) as file:
-        space(directory, size * 2)
+        space(directory, size if inspect_only else size * 2)
         prefix = bytearray()
         secret = None
         async for chunk in request.stream():
+            check_access()
             if secret is None:
                 line, sep, chunk = chunk.partition(b"\n")
                 if len(prefix) + len(line) > 4096:
@@ -302,7 +341,22 @@ async def restore(request: Request, current: LoginSession):
                     continue
                 secret = Password.model_validate_json(prefix)
             if chunk:
+                if file.tell() + len(chunk) > min(size, MAX_FILE):
+                    raise HTTPException(413, "backup_large")
                 await run_in_threadpool(file.write, chunk)
         if secret is None or file.tell() + len(prefix) + 1 != size:
             raise ValueError
-        return await run_in_threadpool(install, request, current, file, secret, size)
+        check_access()
+        if inspect_only:
+            return await run_in_threadpool(inspect_archive, current, file, secret, check_access)
+        return await run_in_threadpool(install, current, file, secret, size, check_access)
+
+
+@router.post("/verify")
+async def check_backup(request: Request, current: LoginSession):
+    return await receive(request, current, inspect_only=True)
+
+
+@router.post("/restore")
+async def restore(request: Request, current: LoginSession):
+    return await receive(request, current, inspect_only=False)

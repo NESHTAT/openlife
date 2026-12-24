@@ -124,6 +124,14 @@ class DesktopLock:
             for state in self.sessions.values():
                 state.lock()
 
+    def unlocked_generation(self, login: Login):
+        """Invalidate an in-flight archive operation even after a quick unlock."""
+        with self.mutex:
+            state = self.state(login)
+            if state.locked:
+                raise HTTPException(423, "desktop_locked")
+            return state.generation
+
     def watch(self, stop):
         if sys.platform == "darwin":
             if not getattr(sys, "frozen", False) or not HELPER.is_file():
