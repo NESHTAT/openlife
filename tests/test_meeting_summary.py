@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from openlife.meetings import summary as meeting_summary
-from openlife.meetings.domain import explicit_assignment, protocol_action_rows
+from openlife.meetings.domain import edited_action_refs, explicit_assignment, protocol_action_rows
 from openlife.meetings.export import render
 from openlife.meetings.summary import build_protocol, parse_facts, parse_summary, transcript_chunks
 
@@ -336,6 +336,22 @@ def test_empty_summary_does_not_discard_decisions(monkeypatch):
     assert result.partial
     assert result.fields["Решения"] == rows[0]["text"]
     assert result.refs["Решения"][0]["source"] == "a"
+
+
+def test_reordered_actions_keep_distinct_sources_and_dates():
+    text = "Отправить отчёт до 25.12.2026"
+    refs = [{"source": s, "start": i, "text": text} for i, s in enumerate(("a", "b"))]
+    doc = {"refs": {"Поручения": refs}}
+    old = f"Анна: {text}\nИван: {text}"
+    new = "Иван: Отправить отчёт до 27.12.2026\nАнна: Отправить отчёт до 26.12.2026"
+    pairs = edited_action_refs(doc, old, new)
+    assert [(r["source"], r["quote"]) for _, r in pairs] == [("b", text), ("a", text)]
+    doc["refs"]["Поручения"] = [ref for _, ref in pairs]
+    doc["fields"] = {"Поручения": new}
+    actions = protocol_action_rows(doc, [])
+    assert [(r["start"], r["deadline"]) for r in actions] == [(1, "2026-12-27"), (0, "2026-12-26")]
+    doc["fields"]["Поручения"] = f"{text}\n{text}"
+    assert len(protocol_action_rows(doc, [])) == 2
 
 
 def test_task_projection_is_used_by_csv():

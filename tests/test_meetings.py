@@ -150,7 +150,7 @@ def test_meetings_lifecycle(monkeypatch, tmp_path):
         def transcribe(self, path):
             return "ru", [
                 Segment(0.1, 2.1, "Мы решили принять проект."),
-                Segment(2.2, 4.4, "Мне нужно отправить отчёт. Исполнитель: Анна Иванова. Срок: 2026-12-10."),
+                Segment(2.2, 4.4, "Мне нужно отправить отчёт до 2026-12-10. Исполнитель: Анна Иванова."),
             ]
 
     class Turns:
@@ -177,7 +177,15 @@ def test_meetings_lifecycle(monkeypatch, tmp_path):
         assert before_request is not None
         before_request()
         assert "Решения" in sections and "принять проект" in chunks[0][0]["text"]
-        return ProtocolDraft({"Решения": "Проект одобрен."}, {"Решения": []}, partial=False)
+        row = chunks[0][1]
+        quote = "Мне нужно отправить отчёт до 2026-12-10."
+        assert quote in row["text"]
+        ref = dict(text=quote, source=row["sources"][0], start=row["start"], origin="protocol")
+        return ProtocolDraft(
+            {"Решения": "Проект одобрен.", "Поручения": quote},
+            {"Решения": [], "Поручения": [ref]},
+            partial=False,
+        )
 
     monkeypatch.setattr(pipeline, "build_protocol", structured)
     with Session(engine()) as db, db.begin():
@@ -248,7 +256,23 @@ def test_meetings_lifecycle(monkeypatch, tmp_path):
             "coassignees": ["Секретарь"],
         },
     )
+    quote = get()["protocol"]["fields"]["Поручения"]
+    assert quote.startswith("Мне нужно")
+    mutate("protocol", {"fields": {"Поручения": quote.replace("2026-12-10", "2026-12-25")}})
+    (edited,) = get()["protocol_actions"]
+    assert edited["id"] == t["id"] and edited["deadline"] == "2026-12-25"
+    assert edited["text"] == "отправить отчёт до 2026-12-25"
     mutate("generate", {})
+    original = get()["protocol"]["fields"]["Поручения"]
+    revised = original.replace("2026-12-25", "2026-12-26")
+    assert revised != original
+    mutate("protocol", {"fields": {"Поручения": revised}})
+    saved = get()
+    (action,) = saved["protocol_actions"]
+    assert action["id"] == t["id"] and action["source"] == y and action["start"] == 2.2
+    assert action["deadline"] == saved["tasks"][0]["deadline"] == "2026-12-26"
+    assert "2026-12-26" in action["text"] and action["assignee"] == "Анна Иванова"
+    assert "2026-12-10" in saved["rows"][1]["text"]
     mutate("protocol", {"status": "approved", "fields": {"Номер протокола": "7"}})
     frozen = v
     doc = get()["protocol"]
@@ -276,9 +300,17 @@ def test_meetings_lifecycle(monkeypatch, tmp_path):
     with ZipFile(io.BytesIO(export("docx?style=compact"))) as z:
         compact = ET.fromstring(z.read("word/document.xml"))
         assert classic.find(".//{*}pgMar").attrib != compact.find(".//{*}pgMar").attrib
+        for document in (classic, compact):
+            cells = ["".join(c.itertext()) for c in document.findall(".//{*}tc")]
+            assert sum(action["text"] in cell for cell in cells) == 1
+            assert cells.count("2026-12-26") == 1
+            assert not any("2026-12-10" in cell for cell in cells)
     with ZipFile(io.BytesIO(export("xlsx"))) as z:
         assert "hyperlink" in z.read("xl/worksheets/sheet1.xml").decode()
     mutate("protocol", {"new_draft": True})
+    mutate("task", {"id": t["id"], "patch": {"description": "Сдать отчёт до 2026-12-26"}})
+    (updated,) = get()["protocol_actions"]
+    assert updated["text"] == "Сдать отчёт до 2026-12-26"
     assert c.get(url + f"/history/{frozen}/protocol", headers=a).json() == doc
     assert c.post(url + "/ask", headers=a, json={"query": "проект"}).json()[0]["source"] == x
     assert c.post(url + "/playback", headers=b).status_code == 404

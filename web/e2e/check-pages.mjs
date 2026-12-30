@@ -33,10 +33,11 @@ try {
   await page.goto(base)
   const tag = process.env.VITE_DESKTOP_TAG
   const news = page.locator('#install').getByRole('link',{name:/Что нового в/})
-  if (tag === 'v0.12.0' || tag === 'v0.12.1' || tag === 'v0.13.0') {
+  const snippets = {'v0.12.0':'вручную','v0.12.1':'вручную','v0.13.0':'без восстановления','v0.14.0':'без дублей в Word'}
+  if (Object.hasOwn(snippets,tag)) {
     await expect(news).toHaveAttribute('href',`https://github.com/NESHTAT/openlife/releases/tag/${tag}`)
     await expect(news).toContainText(tag.slice(1))
-    await expect(page.locator('.install-news')).toContainText(tag==='v0.13.0'?'без восстановления':'вручную')
+    await expect(page.locator('.install-news')).toContainText(snippets[tag])
   } else {
     await expect(news).toHaveCount(0)
     await expect(page.locator('.install-news')).toHaveCount(0)

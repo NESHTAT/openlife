@@ -1459,6 +1459,34 @@ test('утренняя сводка обновляется после начал
 })
 
 for (const width of [390, 1280]) {
+  test(`источник поручения с совпадающим временем · ${width}px`, async ({page}, info) => {
+    await page.setViewportSize({width, height:844})
+    const theme = width === 390 ? 'dark' : 'light'
+    await page.addInitScript(value => localStorage.setItem('openlife.theme',value),theme)
+    await page.emulateMedia({colorScheme:theme, reducedMotion:width === 390 ? 'reduce' : 'no-preference'})
+    await fixture(page)
+    const task = {id:'action', text:'Отправить отчёт до 26.12.2026', source:'a', start:2, deadline:'2026-12-26', assignee:'Анна'}
+    const original = 'Отправить отчёт до 25.12.2026'
+    await page.route(`**/api/v2/meetings/${id}`,route => route.fulfill({json:{
+      ...record, date, duration:8, version:2, participants:[], mapping:{}, tasks:[task], analysis:[], comments:[], turns:[],
+      info:{description:'',analysis:true,tracks:[],template_spec:{...spec,sections:['Поручения']}},
+      rows:['a','b'].map(key=>({id:key,text:key==='a'?original:quote,speaker:'Анна',start:2,end:6,sources:[key],anchor:key})),
+      protocol:{status:'draft',fields:{'Поручения':task.text}},protocol_actions:[task],
+    }}))
+    await page.goto(origin+`/app/conversations/${id}`)
+    await expect(page.locator('html')).toHaveAttribute('data-workspace',theme)
+    const source = page.getByRole('button',{name:'Источник Поручения, 0:02'})
+    await source.focus()
+    await page.keyboard.press('Enter')
+    const row = page.locator('.transcript-line').filter({hasText:original})
+    await expect(row.locator('.t-time')).toBeFocused()
+    await expect(row).toHaveClass(/current/)
+    await expect(row).toBeInViewport()
+    if (process.env.OPENLIFE_SYNTHETIC_SCREENSHOTS === '1') {
+      await page.screenshot({path:info.outputPath(`source-${width}.png`),animations:'disabled'})
+    }
+  })
+
   test(`кабинет ${width}px: запись, архив, источник протокола и управление сессиями`, async ({page}, info) => {
     await page.setViewportSize({width, height:width < 700 ? 844 : 980})
     await page.emulateMedia({reducedMotion:'reduce'})
@@ -1523,8 +1551,10 @@ for (const width of [390, 1280]) {
     await tools.click()
     await expect(sheet.locator('.protocol-excerpt')).toContainText(quote)
     await sheet.getByRole('button',{name:'Источник Краткое содержание, 0:02'}).click()
+    await expect(page.getByRole('button',{name:'Слушать с 0:02'})).toBeFocused()
+    await expect(page.getByRole('tabpanel',{name:'Расшифровка'})).toContainText(quote)
     await expect.poll(() => page.locator('audio').evaluate(el => el.currentTime)).toBeGreaterThan(2)
-    await page.getByRole('tab',{name:'Протокол',exact:true}).focus()
+    await page.getByRole('tab',{name:'Протокол',exact:true}).click()
     await page.keyboard.press('ArrowRight')
     await expect(page.getByRole('tab',{name:'Расшифровка'})).toBeFocused()
     await expect(page.getByRole('tabpanel',{name:'Расшифровка'})).toContainText(quote)
