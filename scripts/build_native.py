@@ -123,7 +123,14 @@ def previous_server(work):
     if sys.platform == "linux":
         installer.chmod(0o700)
     with installer_server(installer, work) as binary:
-        yield binary
+        if sys.platform != "darwin":
+            yield binary
+            return
+        # Detach the read-only volume before starting any server or WebView.
+        app = work.resolve() / "previous" / "OpenLife.app"
+        app.parent.mkdir()
+        run("ditto", binary.parents[3], app)
+    yield app / "Contents/MacOS/server/OpenLife"
 
 
 @contextmanager
