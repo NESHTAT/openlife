@@ -75,7 +75,7 @@ jobs:
         run: uv run --locked --managed-python --python 3.12 --group desktop --extra intelligence python scripts/build_native.py
       - name: Verify signed replacement, cancellation, corruption and rollback on temporary profiles
         run: uv run --locked --managed-python --python 3.12 --group desktop --extra intelligence python -m scripts.smoke_signed_native
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: offline-preview-${{ matrix.os }}
           path: dist/native/*
@@ -99,7 +99,7 @@ jobs:
           python3 scripts/desktop_release.py --stage dist/desktop-candidate
           cd dist/desktop-candidate
           sha256sum --strict --check SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-candidate-${{ github.sha }}
           path: dist/desktop-candidate/*
