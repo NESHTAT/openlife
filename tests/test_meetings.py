@@ -266,13 +266,36 @@ def test_meetings_lifecycle(monkeypatch, tmp_path):
     original = get()["protocol"]["fields"]["Поручения"]
     revised = original.replace("2026-12-25", "2026-12-26")
     assert revised != original
-    mutate("protocol", {"fields": {"Поручения": revised}})
+    manual = "Согласовать макет до 2026-12-28"
+    mutate("protocol", {"fields": {"Поручения": f"{manual}\n\n{revised}  "}})
     saved = get()
-    (action,) = saved["protocol_actions"]
+    action, added = saved["protocol_actions"]
+    assert added["text"] == manual and added["source"] is None and added["start"] is None
+    assert added["deadline"] == "2026-12-28"
     assert action["id"] == t["id"] and action["source"] == y and action["start"] == 2.2
     assert action["deadline"] == saved["tasks"][0]["deadline"] == "2026-12-26"
     assert "2026-12-26" in action["text"] and action["assignee"] == "Анна Иванова"
     assert "2026-12-10" in saved["rows"][1]["text"]
+    md = export("md").decode().split("## Поручения\n", 1)[1].split("\n## ", 1)[0]
+    assert md.count("[Источник") == 1
+    assert "[Источник" not in next(line for line in md.splitlines() if manual in line)
+    for style in ("classic", "compact"):
+        with ZipFile(io.BytesIO(export("docx?style=" + style))) as z:
+            xml = ET.fromstring(z.read("word/document.xml"))
+            cells = ["".join(c.itertext()) for c in xml.findall(".//{*}tc")]
+            assert cells.count("2026-12-26") == cells.count("2026-12-28") == 1
+            assert sum(manual in cell for cell in cells) == 1
+    mutate("protocol", {"fields": {"Поручения": "Написать письмо\nПроверить бюджет"}}, 422)
+    assert get()["protocol_actions"] == saved["protocol_actions"]
+    renamed = "Передать отчёт до 2026-12-26"
+    mutate("task", {"id": t["id"], "patch": {"description": renamed}})
+    expected = revised.replace(action["text"], renamed)
+    assert get()["protocol"]["fields"]["Поручения"] == f"{manual}\n\n{expected}  "
+    mutate("task", {"id": t["id"], "patch": {"description": action["text"]}})
+    mutate("protocol", {"fields": {"Поручения": f"{revised}\n{manual}"}})
+    assert get()["protocol_actions"][0] == action
+    mutate("protocol", {"fields": {"Поручения": revised}})
+    assert get()["protocol_actions"] == [action]
     mutate("protocol", {"status": "approved", "fields": {"Номер протокола": "7"}})
     frozen = v
     doc = get()["protocol"]
