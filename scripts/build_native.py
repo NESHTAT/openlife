@@ -106,24 +106,31 @@ def previous_server(work):
     assets = {
         "darwin": (
             "OpenLife-macOS-arm64.dmg",
-            "21a85e49eb48ace4ab2e123592eea7812b5e18c3fd927129f66a41a6b23c5e0e",
+            "be349cdd96a3230953aa0e2baa95208d0fbb36fc4378727cdba8079fb9eaaffd",
         ),
         "win32": (
             "OpenLife-Windows-x64.exe",
-            "7626f20b6046059be88efdcda064e17a94417e44bd906e0baf62c3acbe1a81a2",
+            "72ce0dd8f6c97d3352e79b06ddd1990863c2c8e72eac0240c2aed4e0fac89050",
         ),
         "linux": (
             "OpenLife-Linux-x64.AppImage",
-            "9f7d71261599ea6d4623c3629f9fe79bc471d874b6854e9f5955c07ea608a8d0",
+            "a65ce8b7c4c782f729b6bb06d303bdf168aa178f292662a1545a4b71c6b98b80",
         ),
     }
     name, checksum = assets[sys.platform]
     installer = work.resolve() / name
-    fetch(installer, f"https://github.com/NESHTAT/openlife/releases/download/v0.13.0/{name}", checksum)
+    fetch(installer, f"https://github.com/NESHTAT/openlife/releases/download/v0.14.0/{name}", checksum)
     if sys.platform == "linux":
         installer.chmod(0o700)
     with installer_server(installer, work) as binary:
-        yield binary
+        if sys.platform != "darwin":
+            yield binary
+            return
+        # Detach the read-only volume before starting any server or WebView.
+        app = work.resolve() / "previous" / "OpenLife.app"
+        app.parent.mkdir()
+        run("ditto", binary.parents[3], app)
+    yield app / "Contents/MacOS/server/OpenLife"
 
 
 @contextmanager
