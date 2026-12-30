@@ -23,11 +23,11 @@ Run it on your computer without Docker or use a browser with your own server.
 
 **[No installation](https://openlife.neshtat.ru/#example)** — explore a sample meeting or open the [audio notebook](https://openlife.neshtat.ru/#notebook). Your file and notes stay in the browser.
 
-### What’s new in 0.14.1
+### What’s new in 0.14.2
 
-Add a new line such as “Review the draft due 2026-12-28” while changing another action item’s deadline. The linked task keeps its transcript timestamp even if you reorder the lines. The manual entry shows its own deadline in the minutes and exports, without a link to someone else’s words.
+Remove just “due 2026-12-25” from an action item in the draft minutes and save. The matching deadline clears from the linked task and exports. A different deadline set on the task card stays in place. The original transcript is preserved.
 
-Upgrading from 0.14.0? Under **Settings → Recordings and memory → OpenLife updates**, select **Check now** and **Download in browser**, or [choose an installer](https://openlife.neshtat.ru/#install). Verify SHA-256 and [save your profile for rollback](NATIVE.md#переход-с-0140-и-откат). Installation is manual.
+Upgrading from 0.14.1? Under **Settings → Recordings and memory → OpenLife updates**, select **Check now** and **Download in browser**, or [choose an installer](https://openlife.neshtat.ru/#install). Verify SHA-256 and [save your profile for rollback](NATIVE.md#переход-с-0141-и-откат). Installation is manual.
 
 ## What you can do
 
