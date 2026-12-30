@@ -106,6 +106,7 @@ export function QuickStart({repository}: {repository:string}) {
     const [system, architecture] = platform?.split(/ (.+)/) ?? []
     const release = `${repository}/releases/download/${desktopTag}`
     const news:Record<string,string> = {
+        'v0.14.2':'Уберите срок из строки поручения — совпадающая дата исчезнет из задачи и экспорта',
         'v0.14.1':'Добавляйте поручения вручную и меняйте порядок строк — ссылки на исходные реплики сохранятся',
         'v0.14.0':'Меняйте срок поручения без дублей в Word и открывайте исходную реплику по времени в протоколе',
         'v0.13.0':'Проверьте пароль и целостность резервной копии в настройках Desktop без восстановления данных',
