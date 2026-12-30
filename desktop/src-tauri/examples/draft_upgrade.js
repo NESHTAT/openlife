@@ -33,14 +33,19 @@ URL.createObjectURL=blob=>{
     if(blob.type==='audio/wav')preview=blob
     return create(blob)
 }
-const stage=name=>{document.title='Draft probe: '+name}
+let phase='initialization'
+const stage=name=>{phase=name;document.title='Draft probe: '+name}
+// Only report fixed stage names and failure categories, never exception contents.
+const timeout=Symbol('timeout')
+const invalid=Symbol('invalid')
+function check(condition){if(!condition)throw invalid}
 const wait=async (read,attempts=200)=>{
     for(let i=0;i<attempts;i++){
         const found=await read()
         if(found)return found
         await new Promise(resolve=>setTimeout(resolve,50))
     }
-    throw Error()
+    throw timeout
 }
 const button=name=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===name&&!b.disabled)
 const rows=()=>new Promise((resolve,reject)=>{
@@ -58,17 +63,20 @@ async function probe(){
     if(write){
         stage('start')
         ;(await wait(()=>button('Начать запись'))).click()
+        stage('recorder ready')
         await wait(()=>input && button('Отметить момент'))
-        stage('capture')
         for(let i=0;i<3;i++){
             if(i===1){
+                stage('pause')
                 document.querySelector('button[aria-label="Пауза"]').click()
                 const resume=await wait(()=>document.querySelector('button[aria-label="Продолжить"]'))
-                if(input.state!=='paused')throw Error()
+                check(input.state==='paused')
                 input.now+=5000
+                stage('resume')
                 resume.click()
                 await wait(()=>input.state==='recording' && button('Отметить момент'))
             }
+            stage('mark '+(i+1))
             button('Отметить момент').click()
             input.emit(wave.slice(i?44+32000*i:0,44+32000*(i+1)))
             input.now+=1000
@@ -76,17 +84,18 @@ async function probe(){
         }
         stage('committed chunks')
         const stored=await wait(async()=>{const r=await rows();return r.length===4 && r})
-        if(protectedDraft?!stored.every(v=>v.version===1 && v.data instanceof ArrayBuffer):
-            !stored.slice(1).every(v=>v instanceof Blob))throw Error()
+        stage('chunk format')
+        check(protectedDraft?stored.every(v=>v.version===1 && v.data instanceof ArrayBuffer):
+            stored.slice(1).every(v=>v instanceof Blob))
         // Exit without calling stop() or flushing a final MediaRecorder event.
     }else{
         stage('restore')
         await wait(()=>document.querySelector('.rec-review-marks button'),mockKey?200:1500)
         const times=[...document.querySelectorAll('.rec-review-marks time')].map(t=>t.textContent)
-        if(times.join()!=='0:00,0:01,0:02'||!document.body.textContent.includes('Запись прервалась'))throw Error()
+        check(times.join()==='0:00,0:01,0:02' && document.body.textContent.includes('Запись прервалась'))
         stage('bytes')
         const bytes=new Uint8Array(await preview.arrayBuffer())
-        if(bytes.length!==wave.length||!bytes.every((v,i)=>v===wave[i]))throw Error()
+        check(bytes.length===wave.length && bytes.every((v,i)=>v===wave[i]))
         stage('media ready')
         const player=document.querySelector('audio[controls]')
         player.muted=true
@@ -98,7 +107,7 @@ async function probe(){
         let failed=false
         player.play().catch(()=>{failed=true})
         await wait(()=>{
-            if(failed || player.error)throw Error()
+            check(!failed && !player.error)
             return player.currentTime>1.05
         })
         player.pause()
@@ -109,4 +118,7 @@ async function probe(){
     }
     stage('OK')
 }
-window.addEventListener('DOMContentLoaded',()=>probe().catch(()=>stage('failed')),{once:true})
+window.addEventListener('DOMContentLoaded',()=>probe().catch(error=>{
+    const reason=error===timeout?'timeout':error===invalid?'assertion':'exception'
+    stage(`failed: ${phase} (${reason})`)
+}),{once:true})

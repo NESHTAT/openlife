@@ -57,7 +57,7 @@ fn main() {
                         println!("{title}");
                         if title == "Draft probe: OK" {
                             window.app_handle().exit(0);
-                        } else if title == "Draft probe: failed" {
+                        } else if title.starts_with("Draft probe: failed: ") {
                             window.app_handle().exit(1);
                         }
                     }
