@@ -30,6 +30,8 @@ from .domain import (
     Template,
     attributed_protocol,
     default_workspace,
+    edited_action_refs,
+    explicit_assignment,
     generate,
     groups,
     machine,
@@ -38,6 +40,7 @@ from .domain import (
     people,
     person_name,
     protocol_action_rows,
+    refresh_protocol_tasks,
     task_rows,
     template_spec,
     transcript,
@@ -297,6 +300,41 @@ def edit_template(ident: UUID, body: Template, user: Owner, session: DB):
     t.spec = template_spec(body.model_dump())
     session.commit()
     return {"id": ident}
+
+
+def update_protocol_tasks(session, m, doc, displayed, value):
+    section = "Поручения"
+    pairs = edited_action_refs(doc, displayed, value)
+    tasks = {t["source"]: t for t in doc["tasks"]}
+    changed = False
+    for old, ref in pairs:
+        snapshot = tasks.get(ref["source"])
+        if not snapshot or old["text"] == ref["text"]:
+            continue
+        # A model may extract several different actions from the same segment.
+        if old["text"] != snapshot["text"]:
+            continue
+        task = session.get(Task, UUID(snapshot["id"]), with_for_update=True)
+        if (
+            not task
+            or task.user_id != m.user_id
+            or str(task.segment_id) != ref["source"]
+            or task.description != snapshot["text"]
+            or str(task.deadline or "") != snapshot["deadline"]
+            or (task.assignee or "") != snapshot["assignee"]
+        ):
+            raise HTTPException(409, "task_changed")
+        task.description = TaskUpdate(description=ref["text"]).description
+        owner, due = explicit_assignment(task.description, people(m))
+        if due:
+            task.deadline = due
+        if owner:
+            task.assignee = owner
+            task.meeting_assignee_id = participant_id(owner, people(m))
+        changed = True
+    if changed:
+        doc["tasks"] = task_rows(session, m)
+    doc["refs"][section] = [ref for _, ref in pairs]
 
 
 @router.get("/{rid}")
@@ -772,7 +810,9 @@ def change(rid: UUID, body: Change, user: Owner, session: DB):
                     for k, v in fields.items():
                         if displayed.get(k) == v:
                             continue
-                        if doc["fields"].get(k) != v:
+                        if k == "Поручения":
+                            update_protocol_tasks(session, m, doc, displayed.get(k, ""), v)
+                        elif doc["fields"].get(k) != v:
                             doc["refs"][k] = []  # manual prose is not an ASR quotation
                         doc["fields"][k] = v
                     status = d.get("status", doc["status"])
@@ -783,7 +823,7 @@ def change(rid: UUID, body: Change, user: Owner, session: DB):
                             doc["fields"].get(k, "").strip() for k in m.info["template_spec"]["required"]
                         ):
                             raise HTTPException(422, "required_protocol_fields")
-                        doc["tasks"] = task_rows(session, m)
+                        refresh_protocol_tasks(doc, task_rows(session, m))
                         doc = attributed_protocol(m, rows, doc)
                     doc["status"] = status
                 m.protocol = doc
@@ -843,10 +883,14 @@ def change(rid: UUID, body: Change, user: Owner, session: DB):
                 .with_for_update()
             ):
                 task.assignee = renamed[task.meeting_assignee_id]
+    if op == "task" and m.protocol.get("status") in ("draft", "review"):
+        doc = deepcopy(m.protocol)
+        refresh_protocol_tasks(doc, task_rows(session, m))
+        m.protocol = doc
     if sync_names:
         fresh = generate(m, transcript(m, machine(session, m)), task_rows(session, m))
         doc = deepcopy(m.protocol)
-        doc["tasks"] = fresh["tasks"]
+        refresh_protocol_tasks(doc, fresh["tasks"])
         for k, value in fresh["fields"].items():
             if doc["fields"].get(k) == previous["fields"][k] and value != previous["fields"][k]:
                 doc["fields"][k] = value

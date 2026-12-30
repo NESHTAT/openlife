@@ -116,6 +116,8 @@ const ERR_MAP: Record<string, string> = {
     protocol_locked: 'Протокол защищён — создайте новую редакцию',
     required_protocol_fields: 'Заполните обязательные поля шаблона перед утверждением',
     invalid_meeting_edit: 'Не удалось применить правку — проверьте значения',
+    ambiguous_protocol_actions: 'Не удалось сопоставить поручения с репликами — изменяйте по одному поручению за раз',
+    task_changed: 'Поручение уже изменено — пересоберите раздел «Поручения» и повторите правку',
     nothing_to_undo: 'Отменять нечего — история правок пуста',
     model_consent_required: 'Для этой модели требуется отдельное согласие в настройках',
     protocol_insufficient_evidence: 'В расшифровке недостаточно данных для протокола',
@@ -147,6 +149,7 @@ export function ConversationDetail({token, id}: { token: string; id: string }) {
     const [bookmarked, setBookmarked] = useState(false)
     const [info, setInfo] = useState<ConvInfo>()
     const [tab, setTab] = useState(initialMeetingTab)
+    const sourceRow = useRef<string | null>(null)
     const [err, setErr] = useState('')
     const [opErr, setOpErr] = useState('')
     const [notice, setNotice] = useState('')
@@ -542,7 +545,7 @@ export function ConversationDetail({token, id}: { token: string; id: string }) {
                     <MeetingTabs tab={tab} select={setTab} taskCount={tabCount}/>
                     <div id="meeting-panel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
                     <p className="conversation-guide">{{
-                        minutes: 'Нажмите на время, чтобы услышать исходную реплику',
+                        minutes: 'Нажмите на время, чтобы открыть и прослушать исходную реплику',
                         transcript: 'Нажмите на реплику, чтобы услышать её в записи',
                         tasks: 'Проверьте поручения и ответственных — нажмите на время у важного момента, чтобы прослушать фрагмент',
                         speakers: 'Прослушайте образец голоса, выберите участника или введите имя — нажмите «Готово», чтобы применить имена ко всей записи',
@@ -551,14 +554,23 @@ export function ConversationDetail({token, id}: { token: string; id: string }) {
 
                     {tab === 'minutes' && (
                         ws
-                            ? <Builder ws={ws} busy={busy} save={save} seek={seek}/>
+                            ? <Builder ws={ws} busy={busy} save={save} seek={(time, source) => {
+                                const matches = ws.rows.filter(row => source && row.sources.includes(source))
+                                const row = matches.find(r => r.start === time) ?? matches[0]
+                                    ?? ws.rows.find(r => r.start === time)
+                                seek(time, true)
+                                if (row) {
+                                    sourceRow.current = row.id
+                                    setTab('transcript')
+                                }
+                            }}/>
                             : wsErr ? <p>{wsErr}</p> : <SectionSkeleton layout="minutes"/>
                     )}
 
                     {tab === 'transcript' && (
                         ws
                             ? <TranscriptTab key={ws.version} ws={ws} token={token} id={id} who={who} busy={busy}
-                                             save={save}
+                                             save={save} sourceRow={sourceRow}
                                              current={current} playing={playing} duration={duration} seek={seek}
                                              marks={marks} onMarks={setMarks}
                                              audioRef={audioRef} peaks={peaks} speed={speed} onSpeed={toggleSpeed}/>
@@ -634,7 +646,9 @@ function Player({audioRef, playing, current, duration, speed, peaks, marks, onSe
 
 // ============ Protocol: builder over the editable document, auto-draft fallback ============
 
-function Builder({ws, busy, save, seek}: { ws: WS; busy: string; save: Save; seek: (t: number, p?: boolean) => void }) {
+type OpenSource = (time: number, source?: string) => void
+
+function Builder({ws, busy, save, seek}: { ws: WS; busy: string; save: Save; seek: OpenSource }) {
     const proto = ws.protocol
     const spec = ws.info.template_spec
     const [fields, setFields] = useState<Record<string, string>>(proto.fields || {})
@@ -678,7 +692,12 @@ function Builder({ws, busy, save, seek}: { ws: WS; busy: string; save: Save; see
             <div className="line-actions start protocol-tools">
                 <button onClick={() => void copyNotes()}>Скопировать итоги</button>
                 {!locked ? <>
-                    <button disabled={busy !== ''} onClick={() => setEditing(v => !v)}>{editing ? 'К просмотру' : 'Редактировать'}</button>
+                    <button disabled={busy !== ''} onClick={() => {
+                        if (editing && dirty && !confirm('Отменить несохранённые изменения?')) return
+                        setFields(proto.fields || {})
+                        setDirty(false)
+                        setEditing(v => !v)
+                    }}>{editing ? 'К просмотру' : 'Редактировать'}</button>
                     {editing && <button disabled={busy !== ''}
                             onClick={() => {
                                 if (proto.fields && Object.values(proto.fields).some(s => s && s.trim()) && !confirm('Заменить текущий черновик? Предыдущая версия останется в истории')) return
@@ -748,7 +767,7 @@ function Builder({ws, busy, save, seek}: { ws: WS; busy: string; save: Save; see
     )
 }
 
-function ProtocolReadout({ws, seek}: {ws: WS; seek: (t: number, p?: boolean) => void}) {
+function ProtocolReadout({ws, seek}: {ws: WS; seek: OpenSource}) {
     const {fields = {}, refs = {}} = ws.protocol
     const tasks = ws.protocol_actions ?? ws.protocol.tasks ?? []
     const lines = (name: string) => (fields[name] || '').split('\n').map(s => s.trim()).filter(Boolean)
@@ -762,8 +781,8 @@ function ProtocolReadout({ws, seek}: {ws: WS; seek: (t: number, p?: boolean) => 
     const count = (name: string, value: number) => <div><dt>{name}</dt><dd>{String(value).padStart(2, '0')}</dd></div>
     const indexed = ['Участники', 'Краткое содержание', 'Решения', 'Поручения', 'Открытые вопросы']
     const extras = ws.info.template_spec.sections.filter(name => ![...indexed, 'Дата и время', 'Номер протокола'].includes(name))
-    const source = (ref: Pick<WRef, 'text' | 'start'>, label: string) => <button className="time-chip" title={ref.text}
-        aria-label={`Источник ${label}, ${fmtClock(ref.start)}`} onClick={() => seek(ref.start, true)}>{fmtClock(ref.start)}</button>
+    const source = (ref: Pick<WRef, 'text' | 'start'> & {source?: string}, label: string) => <button className="time-chip" title={ref.text}
+        aria-label={`Источник ${label}, ${fmtClock(ref.start)}`} onClick={() => seek(ref.start, ref.source)}>{fmtClock(ref.start)}</button>
     const sources = (name: string) => {
         const times = new Map<number, Set<string>>()
         for (const ref of refs[name] ?? []) {
@@ -819,7 +838,7 @@ function ProtocolReadout({ws, seek}: {ws: WS; seek: (t: number, p?: boolean) => 
                 <thead><tr><th scope="col">Поручение</th><th scope="col">Ответственный</th><th scope="col">Срок</th></tr></thead>
                 <tbody>{tasks.map(t => <tr key={t.id}>
                     <td>{t.text}{t.author && <div className="muted small">Кто озвучил: {t.author}</div>}
-                        {t.start !== null && <div>{source({text: t.text, start: t.start}, 'Поручения')}</div>}</td>
+                        {t.start !== null && <div>{source({text: t.text, start: t.start, source: t.source}, 'Поручения')}</div>}</td>
                     <td>{t.assignee || 'Не назначен'}</td><td>{t.deadline || 'Не указан'}</td>
                 </tr>)}</tbody>
             </table></div>}
@@ -841,6 +860,7 @@ function ProtocolReadout({ws, seek}: {ws: WS; seek: (t: number, p?: boolean) => 
 // ============ Transcript: player + editable, selectable rows ============
 
 function TranscriptTab({
+                           sourceRow,
                            ws,
                            token,
                            id,
@@ -858,6 +878,7 @@ function TranscriptTab({
                            speed,
                            onSpeed
                        }: {
+    sourceRow: React.RefObject<string | null>
     ws: WS; token: string; id: string; who: (v: string | null) => string; busy: string; save: Save
     current: number; playing: boolean; duration: number; seek: (t: number, p?: boolean) => void
     marks: Mark[]; onMarks: (m: Mark[]) => void
@@ -865,6 +886,7 @@ function TranscriptTab({
     peaks: number[] | null; speed: number; onSpeed: (v: number) => void
 }) {
     const rows = ws.rows
+    const [openedRow] = useState(() => rows.find(row => row.id === sourceRow.current))
     const [filter, setFilter] = useState('')
     const [sel, setSel] = useState<string[]>([])
     const [group, setGroup] = useState('')
@@ -894,18 +916,28 @@ function TranscriptTab({
         }
         return found
     }, [current, rows])
-    const currentId = rows[synced]?.id
+    const currentId = openedRow && current >= openedRow.start && current < openedRow.end
+        ? openedRow.id : rows[synced]?.id
     const [jump] = useState(() => new URLSearchParams(location.search).get('t'))
     const reached = jump !== null && current >= Number(jump)
     const jumped = useRef(false)
     useEffect(() => {
+        if (sourceRow.current !== null) {
+            const index = shown.findIndex(r => r.id === sourceRow.current)
+            sourceRow.current = null
+            jumped.current = true
+            const row = listRef.current?.children.item(index)
+            row?.querySelector<HTMLButtonElement>('.t-time')?.focus({preventScroll:true})
+            row?.scrollIntoView({block:'center', behavior:'instant'})
+            return
+        }
         const idx = shown.findIndex(r => r.id === currentId)
         const el = idx >= 0 ? (listRef.current?.children.item(idx) as HTMLElement | null) : null
         if (reached && !jumped.current && el) {
             jumped.current = true
             el.scrollIntoView({block:'center'})
         } else if (playing) el?.scrollIntoView({block: 'nearest'})
-    }, [reached, currentId, playing, shown])
+    }, [reached, currentId, playing, shown, sourceRow])
 
     async function addMark() {
         try {
@@ -1374,7 +1406,7 @@ function TasksTab({ws, token, id, busy, save, seek, marks}: {
                             <span>{t.deadline ? 'до ' + t.deadline : 'Срок: не определён'}</span>
                             {t.source && <details>
                                 <summary>Источник · {fmtClock(t.start)}</summary>
-                                <blockquote>{t.text}</blockquote>
+                                <blockquote>{ws.rows.filter(r => r.sources.includes(t.source)).map(r => r.text).join(' ')}</blockquote>
                             </details>}
                         </div>
                     </div>

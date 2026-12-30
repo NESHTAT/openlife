@@ -280,6 +280,70 @@ def explicit_assignment(text, roster):
     return owner, deadline
 
 
+def refresh_protocol_tasks(doc, tasks):
+    """Refresh bound draft lines without replacing unrelated editorial content."""
+    section = "Поручения"
+    previous = {t["id"]: t["text"] for t in doc.get("tasks", [])}
+    doc["tasks"] = tasks
+    refs = doc["refs"].get(section, [])
+    lines = doc["fields"].get(section, "").splitlines()
+    if not refs or len(lines) != len(refs):
+        return
+    changed = {
+        (t["source"], previous[t["id"]]): t["text"]
+        for t in tasks
+        if t["id"] in previous and previous[t["id"]] != t["text"]
+    }
+    for i, ref in enumerate(refs):
+        replacement = changed.get((ref["source"], ref["text"]))
+        if replacement and lines[i].endswith(ref["text"]):
+            lines[i] = lines[i].removesuffix(ref["text"]) + replacement
+            ref.setdefault("quote", ref["text"])
+            ref.update(text=replacement, origin="edited")
+    doc["fields"][section] = "\n".join(lines)
+
+
+def edited_action_refs(doc, displayed, value):
+    """Match unchanged lines first, then unique deadline edits, never by position alone."""
+    refs = doc["refs"].get("Поручения", [])
+    old = [s.strip() for s in displayed.splitlines() if s.strip()]
+    new = [s.strip() for s in value.splitlines() if s.strip()]
+    if not refs or len(old) != len(refs) or len(new) != len(old):
+        return []
+
+    def without_date(line):
+        return re.sub(r"\b(?:\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4})\b", "#", line)
+
+    remaining = set(range(len(old)))
+    order = {}
+    for key in (str, without_date):
+        positions = {}
+        for i in remaining:
+            positions.setdefault(key(old[i]), []).append(i)
+        for j, line in enumerate(new):
+            matches = positions.get(key(line), [])
+            if j not in order and len(matches) == 1:
+                i = matches.pop()
+                remaining.remove(i)
+                order[j] = i
+    if len(remaining) > 1:
+        raise HTTPException(422, "ambiguous_protocol_actions")
+    result = []
+    for j, line in enumerate(new):
+        index = order[j] if j in order else remaining.pop()
+        if line == old[index]:
+            result.append((refs[index], refs[index]))
+            continue
+        ref = refs[index]
+        prefix = old[index].removesuffix(ref["text"]) if old[index].endswith(ref["text"]) else ""
+        text = line.removeprefix(prefix).strip()
+        if not text:
+            raise ValueError
+        edited = {**ref, "text": text, "origin": "edited", "quote": ref.get("quote", ref["text"])}
+        result.append((ref, edited))
+    return result
+
+
 def protocol_action_rows(protocol, roster):
     """One read-only projection for the protocol UI and all task exports."""
     tasks = list(protocol.get("tasks", []))
@@ -296,18 +360,23 @@ def protocol_action_rows(protocol, roster):
         ref = refs[i] if paired else {}
         normalized = key(line)
         if not normalized or any(
-            normalized == key(t["text"])
-            or normalized == key(f"{t.get('author') or ''}: {t['text']}")
-            or (
-                ref.get("source")
-                and t.get("source") == ref["source"]
-                and len(key(t["text"])) >= 8
-                and f" {key(t['text'])} " in f" {normalized} "
+            (not ref.get("source") or t.get("source") == ref["source"])
+            and (
+                normalized == key(t["text"])
+                or normalized == key(f"{t.get('author') or ''}: {t['text']}")
+                or (
+                    ref.get("source")
+                    and len(key(t["text"])) >= 8
+                    and f" {key(t['text'])} " in f" {normalized} "
+                )
             )
             for t in tasks
         ):
             continue
         assignee, deadline = explicit_assignment(ref.get("text", ""), roster)
+        if ref.get("origin") == "edited":
+            owner, due = explicit_assignment(ref["quote"], roster)
+            assignee, deadline = assignee or owner, deadline or due
         tasks.append(
             {
                 "id": f"protocol-action-{i}",
@@ -462,7 +531,7 @@ def attributed_protocol(m, rows, protocol):
             # Manual prose has no source refs. Keep the underlying quotes intact.
             doc["fields"][section] = "\n".join(
                 f"{author(ref)}: {ref['text']}"
-                if ref.get("origin") not in ("summary", "protocol")
+                if ref.get("origin") not in ("summary", "protocol", "edited")
                 and not (section == "Краткое содержание" and author(ref) == "Спикер не определён")
                 and (line == ref["text"] or line.endswith(f": {ref['text']}"))
                 else line
