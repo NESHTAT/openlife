@@ -454,6 +454,42 @@ test('Desktop на 390px: ручная установка только для р
   await expect.poll(()=>actions).toEqual(['release','check','check','check','download'])
 })
 
+for(const width of [390,1280]) test(`Desktop при лимите GitHub ждёт ручной проверки · ${width}px`,async({page})=>{
+  await page.setViewportSize({width,height:844})
+  await page.emulateMedia({reducedMotion:width===390?'reduce':'no-preference'})
+  await page.clock.install()
+  await fixture(page)
+  await page.addInitScript(theme=>localStorage.setItem('openlife.theme',theme),width===390?'dark':'light')
+  await page.route('**/api/v2/asr/config',r=>r.fulfill({json:{desktop:true,available:false}}))
+  const retry_at=Math.floor(await page.evaluate(()=>Date.now())/1000)+60
+  const actions:string[]=[]
+  await page.route('**/api/v2/desktop/updates**',r=>{
+    if(r.request().method()==='POST') actions.push(new URL(r.request().url()).pathname.split('/').pop()!)
+    const state=actions.includes('check')?{state:'current'}:{state:'rate_limited',retry_at}
+    return r.fulfill({json:{current:'0.14.2',automatic:false,can_install:false,...state}})
+  })
+  await page.goto(`${origin}/app/settings?section=voice`)
+  const panel=page.locator('.desktop-updates')
+  const check=panel.getByRole('button',{name:'Проверить сейчас'})
+  await expect(panel.getByRole('status')).toContainText(/GitHub.*после \d\d:\d\d:\d\d/)
+  await expect(check).toBeDisabled()
+  await expect(panel.getByRole('button',{name:/Скачать/})).toHaveCount(0)
+  await expect.poll(()=>panel.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true)
+  const github=panel.getByRole('button',{name:'Открыть на GitHub'})
+  await panel.getByRole('button',{name:'Включить автопроверку'}).focus()
+  await page.keyboard.press('Tab')
+  await expect(github).toBeFocused()
+  if(process.env.OPENLIFE_UPDATE_SCREENSHOT)await panel.screenshot({path:`${process.env.OPENLIFE_UPDATE_SCREENSHOT}-${width}.png`,animations:'disabled'})
+  await page.keyboard.press('Enter')
+  await expect.poll(()=>actions).toEqual(['release'])
+  await page.clock.fastForward(61000)
+  await expect(check).toBeEnabled()
+  expect(actions).toEqual(['release'])
+  await check.click()
+  await expect(panel.getByRole('status')).toContainText('Новых стабильных версий')
+  expect(actions).toEqual(['release','check'])
+})
+
 test('Desktop после сбоя GET блокирует загрузку до повторного получения версии и размера',async({page})=>{
   await page.setViewportSize({width:390,height:844})
   await fixture(page)

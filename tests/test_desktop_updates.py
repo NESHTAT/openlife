@@ -67,6 +67,65 @@ def test_only_new_complete_stable_desktop_releases():
     assert not updates.candidate(incomplete, "0.5.0", NAME)
 
 
+@pytest.mark.parametrize(
+    "code,headers,wait",
+    [
+        (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1700000300"}, 300),
+        (429, {"Retry-After": "30"}, 31),
+        (403, {"Retry-After": "10"}, 11),
+        (429, {"Retry-After": "9" * 100}, 60),
+        (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "0"}, 60),
+    ],
+)
+def test_update_limit_waits_for_manual_retry(tmp_path, monkeypatch, code, headers, wait):
+    manager = updates.Updates(ROOT, tmp_path)
+    manager.current = "0.5.0"
+    manager.name = NAME
+    now = 1700000000
+    monkeypatch.setattr(updates.time, "time", lambda: now)
+    calls = []
+    opened = []
+    monkeypatch.setattr(updates.webbrowser, "open", opened.append)
+
+    def respond(request):
+        calls.append(str(request.url))
+        if len(calls) == 1:
+            return httpx.Response(code, headers=headers)
+        return httpx.Response(200, json=release())
+
+    client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
+    manager.check(False)
+    status = manager.snapshot()
+    assert status["state"] == "rate_limited" and status["retry_at"] == now + wait
+    assert not manager.open_installer("v0.6.0", len(PAYLOAD))
+    manager.open_release()
+    assert opened == [updates.RELEASES + "/latest"]
+    now += wait - 1
+    manager.start()
+    manager.start(automatic=True)
+    assert calls == [updates.LATEST] and not (manager.root / "checked").exists()
+    now += 1
+    finished = threading.Event()
+    check = manager.check
+
+    def run(*args):
+        check(*args)
+        finished.set()
+
+    monkeypatch.setattr(manager, "check", run)
+    manager.start()
+    assert finished.wait(5)
+    assert calls == [updates.LATEST, updates.LATEST]
+    assert manager.snapshot()["state"] == "available" and "retry_at" not in manager.snapshot()
+
+
+@pytest.mark.parametrize("url,code", [(updates.LATEST, 403), (updates.LATEST, 503), (DOWNLOAD, 429)])
+def test_unrelated_failures_are_not_release_api_limits(url, code):
+    response = httpx.Response(code, request=httpx.Request("GET", url))
+    assert updates.rate_limit_reset(response) is None
+
+
 def setup_update(tmp_path, monkeypatch, fault="", metadata=None):
     manager = updates.Updates(ROOT, tmp_path)
     manager.name = NAME

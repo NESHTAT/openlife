@@ -56,6 +56,24 @@ def verify(key, tag, sums, signature, name):
     return matches[0]
 
 
+def rate_limit_reset(response):
+    """Only treat a denial from the release API as a limit when GitHub signals one."""
+    if str(response.url) != LATEST:
+        return None
+    headers = response.headers
+    retry = headers.get("Retry-After", "")
+    exhausted = headers.get("X-RateLimit-Remaining") == "0"
+    if response.status_code != 429 and not (response.status_code == 403 and (exhausted or retry)):
+        return None
+    now = int(time.time())
+    reset = headers.get("X-RateLimit-Reset", "")
+    if re.fullmatch(r"[0-9]{1,5}", retry) and 0 < int(retry) <= 86400:
+        return now + int(retry) + 1
+    if exhausted and re.fullmatch(r"[0-9]{1,10}", reset) and now < int(reset) <= now + 86400:
+        return int(reset)
+    return now + 60
+
+
 def read(client, url, limit):
     result = bytearray()
     with client.stream("GET", url) as response:
@@ -189,6 +207,8 @@ class Updates:
         with self.lock:
             if self.status["state"] in ("checking", "downloading", "ready"):
                 return
+            if self.status.get("retry_at", 0) > time.time():
+                return
             last = self.root / "checked"
             if automatic and last.exists() and 0 <= time.time() - last.stat().st_mtime < 86400:
                 return
@@ -203,6 +223,7 @@ class Updates:
                     or (confirmation is not None and confirmation != expected[:2])
                 ):
                     download = False
+            self.status.pop("retry_at", None)
             self.status.update(state="checking", latest=None, size=0, received=0, manual_only=False)
             threading.Thread(target=self.check, args=(download or automatic, expected), daemon=True).start()
 
@@ -274,6 +295,12 @@ class Updates:
                             self.status.update(state="ready")
         except (InvalidSignature, ValueError, KeyError, TypeError):
             self.status.update(state="invalid")
+        except httpx.HTTPStatusError as exc:
+            retry_at = rate_limit_reset(exc.response)
+            if retry_at:
+                self.status.update(state="rate_limited", retry_at=retry_at, latest=None, size=0)
+            else:
+                self.status.update(state="error")
         except (httpx.HTTPError, OSError):
             self.status.update(state="error")
         finally:
@@ -299,6 +326,9 @@ class Updates:
         return webbrowser.open(url)
 
     def open_release(self):
+        if self.status["state"] == "rate_limited":
+            webbrowser.open(f"{RELEASES}/latest")
+            return
         if self.status["state"] == "invalid":
             return
         tag = self.status.get("latest")
