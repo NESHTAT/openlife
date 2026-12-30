@@ -62,6 +62,15 @@ UNCERTAIN = re.compile(
 )
 
 
+# A standalone label is not a fact: it can leak into the summary as a project goal.
+# Match the entire citation so that "Исполнитель: Анна проверит договор" survives.
+ACTION_METADATA = re.compile(
+    r"(?:(?i:исполнитель|ответственн(?:ый|ая)|assignee|owner)\s*[:—-]\s*"
+    r"[А-ЯЁA-Z][а-яёА-ЯЁA-Za-z-]*(?:\s+[А-ЯЁA-Z][а-яёА-ЯЁA-Za-z-]*){0,2}"
+    r"|(?i:срок|deadline|due)\s*[:—-]\s*(?:\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4}))[.!]?"
+)
+
+
 @dataclass(frozen=True)
 class ProtocolDraft:
     fields: dict
@@ -137,6 +146,8 @@ def parse_facts(payload, rows):
             raise ValueError("invalid fact or citation")
         row = rows[index - 1]
         quote = quote.strip()
+        if ACTION_METADATA.fullmatch(quote):
+            continue
         if kind in {"decision", "action", "commitment"}:
             # A selected substring can omit a condition, cancellation or question mark.
             context = [s for s in SENTENCE_BOUNDARY.split(row["text"]) if quote in s] or [row["text"]]
