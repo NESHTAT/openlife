@@ -377,6 +377,34 @@ def test_reordered_actions_keep_distinct_sources_and_dates():
     assert len(protocol_action_rows(doc, [])) == 2
 
 
+def test_manual_line_never_borrows_a_quote_after_reordering_or_removal():
+    first = "Отправить отчёт до 25.12.2026"
+    second = "Подготовить смету"
+    manual = "Согласовать договор"
+    doc = {
+        "refs": {
+            "Поручения": [
+                {"source": "a", "start": 0, "text": first},
+                {"source": "b", "start": 18, "text": second},
+            ]
+        }
+    }
+    old = f"{first}\n{second}"
+    for new, expected in [
+        (f"{second} до 27.12.2026\n\n{manual}\n{first}", ["b", None, "a"]),
+        (f"{manual}\n{first}", [None, "a"]),
+        (f"{first.replace('25.', '26.')}\n{manual}", ["a", None]),
+    ]:
+        pairs = edited_action_refs(doc, old, new)
+        doc["refs"]["Поручения"] = [ref for _, ref in pairs]
+        doc["fields"] = {"Поручения": new}
+        actions = protocol_action_rows(doc, [])
+        assert [action["source"] for action in actions] == expected
+        old = new
+    assert actions[0]["start"] == 0 and actions[0]["deadline"] == "2026-12-26"
+    assert actions[1]["start"] is None
+
+
 def test_task_projection_is_used_by_csv():
     quote = "Подготовить отчёт. Исполнитель: Анна Иванова. Срок: 2026-12-10."
     roster = [{"id": "person-a", "first": "Анна", "last": "Иванова"}]

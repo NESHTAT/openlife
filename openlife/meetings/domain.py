@@ -242,6 +242,11 @@ def participant_id(name, roster):
     return UUID(str(matches[0]["id"])) if len(matches) == 1 else None
 
 
+DEADLINE = re.compile(
+    r"\b(?:срок|до|deadline|due(?: by)?)\s*[:—-]?\s*(\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4})\b", re.I
+)
+
+
 def explicit_assignment(text, roster):
     """Suggest only unambiguous owners and explicit calendar dates in the quote."""
     matches = [
@@ -266,9 +271,7 @@ def explicit_assignment(text, roster):
                 re.I,
             )
         ]
-    found = re.findall(
-        r"\b(?:срок|до|deadline|due(?: by)?)\s*[:—-]?\s*(\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4})\b", text, re.I
-    )
+    found = DEADLINE.findall(text)
     deadline = None
     if len(found) == 1:
         try:
@@ -288,26 +291,40 @@ def action_description(ref):
     return text
 
 
+def action_refs_by_line(doc, lines):
+    """Index only nonblank lines. Older drafts have a dense list without line numbers."""
+    refs = doc.get("refs", {}).get("Поручения", [])
+    positions = [i for i, line in enumerate(lines) if line.strip()]
+    if len(refs) == len(positions):
+        return dict(zip(positions, refs, strict=True))
+    return {
+        positions[ref["line"]]: ref
+        for ref in refs
+        if isinstance(ref.get("line"), int) and 0 <= ref["line"] < len(positions)
+    }
+
+
 def refresh_protocol_tasks(doc, tasks):
     """Refresh bound draft lines without replacing unrelated editorial content."""
     section = "Поручения"
     previous = {t["id"]: t["text"] for t in doc.get("tasks", [])}
     doc["tasks"] = tasks
-    refs = doc["refs"].get(section, [])
     lines = doc["fields"].get(section, "").splitlines()
-    if not refs or len(lines) != len(refs):
+    refs = action_refs_by_line(doc, lines)
+    if not refs:
         return
     changed = {
         (t["source"], previous[t["id"]]): t["text"]
         for t in tasks
         if t["id"] in previous and previous[t["id"]] != t["text"]
     }
-    for i, ref in enumerate(refs):
+    for i, ref in refs.items():
         replacement = changed.get((ref["source"], ref["text"]))
         if changed and not replacement:
             replacement = changed.get((ref["source"], action_description(ref)))
-        if replacement and lines[i].endswith(ref["text"]):
-            lines[i] = lines[i].removesuffix(ref["text"]) + replacement
+        line = lines[i].rstrip()
+        if replacement and line.endswith(ref["text"]):
+            lines[i] = line.removesuffix(ref["text"]) + replacement + lines[i][len(line) :]
             ref.setdefault("quote", ref["text"])
             ref.update(text=replacement, origin="edited")
     doc["fields"][section] = "\n".join(lines)
@@ -315,14 +332,14 @@ def refresh_protocol_tasks(doc, tasks):
 
 def edited_action_refs(doc, displayed, value):
     """Match unchanged lines first, then unique deadline edits, never by position alone."""
-    refs = doc["refs"].get("Поручения", [])
     old = [s.strip() for s in displayed.splitlines() if s.strip()]
     new = [s.strip() for s in value.splitlines() if s.strip()]
-    if not refs or len(old) != len(refs) or len(new) != len(old):
+    refs = action_refs_by_line(doc, old)
+    if not refs:
         return []
 
     def without_date(line):
-        return re.sub(r"\b(?:\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4})\b", "#", line)
+        return " ".join(DEADLINE.sub("", line).split()).rstrip(" .")
 
     remaining = set(range(len(old)))
     order = {}
@@ -330,26 +347,36 @@ def edited_action_refs(doc, displayed, value):
         positions = {}
         for i in remaining:
             positions.setdefault(key(old[i]), []).append(i)
+        targets = {}
         for j, line in enumerate(new):
-            matches = positions.get(key(line), [])
-            if j not in order and len(matches) == 1:
-                i = matches.pop()
+            if j not in order:
+                targets.setdefault(key(line), []).append(j)
+        for label, matches in positions.items():
+            candidates = targets.get(label, [])
+            if len(matches) == len(candidates) == 1:
+                i, j = matches[0], candidates[0]
                 remaining.remove(i)
                 order[j] = i
-    if len(remaining) > 1:
-        raise HTTPException(422, "ambiguous_protocol_actions")
+    unmatched = set(range(len(new))) - order.keys()
+    if remaining.intersection(refs) and unmatched:
+        if len(remaining) != 1 or len(unmatched) != 1:
+            raise HTTPException(422, "ambiguous_protocol_actions")
+        order[unmatched.pop()] = remaining.pop()
     result = []
-    for j, line in enumerate(new):
-        index = order[j] if j in order else remaining.pop()
-        if line == old[index]:
-            result.append((refs[index], refs[index]))
+    for j, index in sorted(order.items()):
+        if index not in refs:
             continue
+        line = new[j]
         ref = refs[index]
+        linked = {**ref, "line": j}
+        if line == old[index]:
+            result.append((ref, linked))
+            continue
         prefix = old[index].removesuffix(ref["text"]) if old[index].endswith(ref["text"]) else ""
         text = line.removeprefix(prefix).strip()
         if not text:
             raise ValueError
-        edited = {**ref, "text": text, "origin": "edited", "quote": ref.get("quote", ref["text"])}
+        edited = {**linked, "text": text, "origin": "edited", "quote": ref.get("quote", ref["text"])}
         result.append((ref, edited))
     return result
 
@@ -360,14 +387,13 @@ def protocol_action_rows(protocol, roster):
     lines = [
         text.strip() for text in protocol.get("fields", {}).get("Поручения", "").splitlines() if text.strip()
     ]
-    refs = protocol.get("refs", {}).get("Поручения", [])
-    paired = len(lines) == len(refs)
+    refs = action_refs_by_line(protocol, lines)
 
     def key(text):
         return " ".join(re.findall(r"\w+", text.casefold()))
 
     for i, line in enumerate(lines):
-        ref = refs[i] if paired else {}
+        ref = refs.get(i, {})
         normalized = key(line)
         description = action_description(ref) if ref else None
         if not normalized or any(
@@ -385,7 +411,7 @@ def protocol_action_rows(protocol, roster):
             for t in tasks
         ):
             continue
-        assignee, deadline = explicit_assignment(ref.get("text", ""), roster)
+        assignee, deadline = explicit_assignment(ref.get("text", line), roster)
         if ref.get("origin") == "edited":
             owner, due = explicit_assignment(ref["quote"], roster)
             assignee, deadline = assignee or owner, deadline or due
@@ -539,16 +565,21 @@ def attributed_protocol(m, rows, protocol):
         task["author"] = author(task)
     for section, refs in doc.get("refs", {}).items():
         lines = doc["fields"].get(section, "").splitlines()
-        if len(lines) == len(refs):
-            # Manual prose has no source refs. Keep the underlying quotes intact.
-            doc["fields"][section] = "\n".join(
-                f"{author(ref)}: {ref['text']}"
-                if ref.get("origin") not in ("summary", "protocol", "edited")
+        if section == "Поручения":
+            indexed = action_refs_by_line(doc, lines)
+        elif len(lines) == len(refs):
+            indexed = dict(enumerate(refs))
+        else:
+            continue
+        for i, ref in indexed.items():
+            if (
+                ref.get("origin") not in ("summary", "protocol", "edited")
                 and not (section == "Краткое содержание" and author(ref) == "Спикер не определён")
-                and (line == ref["text"] or line.endswith(f": {ref['text']}"))
-                else line
-                for line, ref in zip(lines, refs)
-            )
+                and (lines[i] == ref["text"] or lines[i].endswith(f": {ref['text']}"))
+            ):
+                lines[i] = f"{author(ref)}: {ref['text']}"
+        if indexed:
+            doc["fields"][section] = "\n".join(lines)
     return doc
 
 
