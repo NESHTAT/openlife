@@ -30,6 +30,23 @@ def test_shortened_quote_does_not_hide_unconfirmed_action(kind, sentence):
     assert parse_facts(payload, [row])[0][1] == quote
 
 
+def test_model_keeps_two_actions_but_not_standalone_labels_from_the_same_turn():
+    lines = [
+        "Мне нужно отправить отчёт до 2026-12-10.",
+        "Исполнитель: Анна Иванова.",
+        "Срок: 10.12.2026.",
+        "Ответственная — Анна.",
+        "Исполнитель: Анна проверит договор.",
+    ]
+    rows = [dict(text=line, sources=["segment"], start=5) for line in lines]
+    payload = {"items": [{"kind": "action", "id": i + 1} for i in range(len(rows))]}
+    facts = parse_facts(meeting_summary.local_citations(payload, rows, "items"), rows)
+    assert [(text, ref["source"]) for _, text, ref in facts] == [
+        (lines[0], "segment"),
+        (lines[-1], "segment"),
+    ]
+
+
 def test_spoken_assignment_requires_one_matching_participant_and_one_real_date():
     roster = [{"first": "Анна", "last": "Иванова"}]
     quote = "Анна подготовит презентацию до 25.12.2026."
