@@ -4789,6 +4789,10 @@ h1, h2, h3, h4, p {
     gap: 8px;
 }
 
+.desktop-updates button:focus-visible {
+    outline-color: var(--ink);
+}
+
 .desktop-updates progress {
     width: 100%;
     accent-color: var(--ink);
