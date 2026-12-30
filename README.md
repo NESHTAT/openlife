@@ -23,11 +23,11 @@ Run it on your computer without Docker or use a browser with your own server.
 
 **[No installation](https://openlife.neshtat.ru/#example)** — explore a sample meeting or open the [audio notebook](https://openlife.neshtat.ru/#notebook). Your file and notes stay in the browser.
 
-### What’s new in 0.13.0
+### What’s new in 0.14.0
 
-Before moving to another computer, check your `.openlife` file under **Settings → Account → Backup → Verify**. Enter the backup password. Desktop checks the archive and audio checksums locally and shows the file size and counts of recordings, transcripts, bookmarks and tasks. Your current account stays intact.
+Edit a linked action item in the meeting minutes and save the draft. Changing “due 2026-12-25” to “due 2026-12-26” updates the existing task. Both Word layouts show one row with the revised deadline. Select the timestamp to open the original transcript line and hear the recording.
 
-Upgrading from 0.12.1? Under **Settings → Recordings and memory → OpenLife updates**, select **Check now** and **Download in browser**, or [choose an installer](https://openlife.neshtat.ru/#install). Verify SHA-256 and [save your profile for rollback](NATIVE.md#переход-с-0121-и-откат). Installation is manual.
+Upgrading from 0.13.0? Under **Settings → Recordings and memory → OpenLife updates**, select **Check now** and **Download in browser**, or [choose an installer](https://openlife.neshtat.ru/#install). Verify SHA-256 and [save your profile for rollback](NATIVE.md#переход-с-0130-и-откат). Installation is manual.
 
 ## What you can do
 

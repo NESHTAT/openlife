@@ -106,6 +106,7 @@ export function QuickStart({repository}: {repository:string}) {
     const [system, architecture] = platform?.split(/ (.+)/) ?? []
     const release = `${repository}/releases/download/${desktopTag}`
     const news:Record<string,string> = {
+        'v0.14.0':'Меняйте срок поручения без дублей в Word и открывайте исходную реплику по времени в протоколе',
         'v0.13.0':'Проверьте пароль и целостность резервной копии в настройках Desktop без восстановления данных',
         'v0.12.1':'В 0.12.1 следующий выпуск можно скачать из настроек Desktop через браузер. Установите обновление вручную',
         'v0.12.0':'Добавили инструкции для своего сервера. Эту и следующую версию нужно устанавливать вручную',

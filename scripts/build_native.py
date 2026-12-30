@@ -106,20 +106,20 @@ def previous_server(work):
     assets = {
         "darwin": (
             "OpenLife-macOS-arm64.dmg",
-            "caf302c3b49c79e1d48afc08345be542706fc41507946fb5a84f18182d62df72",
+            "21a85e49eb48ace4ab2e123592eea7812b5e18c3fd927129f66a41a6b23c5e0e",
         ),
         "win32": (
             "OpenLife-Windows-x64.exe",
-            "3c8d6c22518c1da8824b21785774bc1ba48563824635dc376ad6d40dfd706a51",
+            "7626f20b6046059be88efdcda064e17a94417e44bd906e0baf62c3acbe1a81a2",
         ),
         "linux": (
             "OpenLife-Linux-x64.AppImage",
-            "19030563b6840702df6dffd657911accd7643543395a37de17f4d77bcfbd018c",
+            "9f7d71261599ea6d4623c3629f9fe79bc471d874b6854e9f5955c07ea608a8d0",
         ),
     }
     name, checksum = assets[sys.platform]
     installer = work.resolve() / name
-    fetch(installer, f"https://github.com/NESHTAT/openlife/releases/download/v0.12.1/{name}", checksum)
+    fetch(installer, f"https://github.com/NESHTAT/openlife/releases/download/v0.13.0/{name}", checksum)
     if sys.platform == "linux":
         installer.chmod(0o700)
     with installer_server(installer, work) as binary:
