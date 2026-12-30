@@ -28,6 +28,7 @@ from .domain import (
     Info,
     Person,
     Template,
+    action_description,
     attributed_protocol,
     default_workspace,
     edited_action_refs,
@@ -312,8 +313,11 @@ def update_protocol_tasks(session, m, doc, displayed, value):
         if not snapshot or old["text"] == ref["text"]:
             continue
         # A model may extract several different actions from the same segment.
+        description = ref["text"]
         if old["text"] != snapshot["text"]:
-            continue
+            if action_description(old) != snapshot["text"]:
+                continue
+            description = action_description(ref)
         task = session.get(Task, UUID(snapshot["id"]), with_for_update=True)
         if (
             not task
@@ -324,8 +328,8 @@ def update_protocol_tasks(session, m, doc, displayed, value):
             or (task.assignee or "") != snapshot["assignee"]
         ):
             raise HTTPException(409, "task_changed")
-        task.description = TaskUpdate(description=ref["text"]).description
-        owner, due = explicit_assignment(task.description, people(m))
+        task.description = TaskUpdate(description=description).description
+        owner, due = explicit_assignment(ref["text"], people(m))
         if due:
             task.deadline = due
         if owner:

@@ -177,7 +177,15 @@ def test_meetings_lifecycle(monkeypatch, tmp_path):
         assert before_request is not None
         before_request()
         assert "Решения" in sections and "принять проект" in chunks[0][0]["text"]
-        return ProtocolDraft({"Решения": "Проект одобрен."}, {"Решения": []}, partial=False)
+        row = chunks[0][1]
+        quote = "Мне нужно отправить отчёт до 2026-12-10."
+        assert quote in row["text"]
+        ref = dict(text=quote, source=row["sources"][0], start=row["start"], origin="protocol")
+        return ProtocolDraft(
+            {"Решения": "Проект одобрен.", "Поручения": quote},
+            {"Решения": [], "Поручения": [ref]},
+            partial=False,
+        )
 
     monkeypatch.setattr(pipeline, "build_protocol", structured)
     with Session(engine()) as db, db.begin():
@@ -248,9 +256,15 @@ def test_meetings_lifecycle(monkeypatch, tmp_path):
             "coassignees": ["Секретарь"],
         },
     )
+    quote = get()["protocol"]["fields"]["Поручения"]
+    assert quote.startswith("Мне нужно")
+    mutate("protocol", {"fields": {"Поручения": quote.replace("2026-12-10", "2026-12-25")}})
+    (edited,) = get()["protocol_actions"]
+    assert edited["id"] == t["id"] and edited["deadline"] == "2026-12-25"
+    assert edited["text"] == "отправить отчёт до 2026-12-25"
     mutate("generate", {})
     original = get()["protocol"]["fields"]["Поручения"]
-    revised = original.replace("2026-12-10", "2026-12-26")
+    revised = original.replace("2026-12-25", "2026-12-26")
     assert revised != original
     mutate("protocol", {"fields": {"Поручения": revised}})
     saved = get()

@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from ..extract import ASSIGNMENT_VERB, SENTENCE_BOUNDARY, TENTATIVE, unconfirmed_action
+from ..extract import ASSIGNMENT_VERB, SENTENCE_BOUNDARY, TENTATIVE, extract, unconfirmed_action
 from ..intelligence import analyze, fingerprint
 from ..models import Task, TranscriptSegment
 from ..models_v2 import SpeakerTurn
@@ -280,6 +280,14 @@ def explicit_assignment(text, roster):
     return owner, deadline
 
 
+def action_description(ref):
+    """Use the same extraction as ingestion for a full sentence selected by the model."""
+    text = ref["text"]
+    if ref.get("origin") in ("protocol", "edited") and len(text) <= 600:
+        return extract(text).task or text
+    return text
+
+
 def refresh_protocol_tasks(doc, tasks):
     """Refresh bound draft lines without replacing unrelated editorial content."""
     section = "Поручения"
@@ -296,6 +304,8 @@ def refresh_protocol_tasks(doc, tasks):
     }
     for i, ref in enumerate(refs):
         replacement = changed.get((ref["source"], ref["text"]))
+        if changed and not replacement:
+            replacement = changed.get((ref["source"], action_description(ref)))
         if replacement and lines[i].endswith(ref["text"]):
             lines[i] = lines[i].removesuffix(ref["text"]) + replacement
             ref.setdefault("quote", ref["text"])
@@ -359,10 +369,12 @@ def protocol_action_rows(protocol, roster):
     for i, line in enumerate(lines):
         ref = refs[i] if paired else {}
         normalized = key(line)
+        description = action_description(ref) if ref else None
         if not normalized or any(
             (not ref.get("source") or t.get("source") == ref["source"])
             and (
-                normalized == key(t["text"])
+                description == t["text"]
+                or normalized == key(t["text"])
                 or normalized == key(f"{t.get('author') or ''}: {t['text']}")
                 or (
                     ref.get("source")
