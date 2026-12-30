@@ -405,6 +405,25 @@ def test_manual_line_never_borrows_a_quote_after_reordering_or_removal():
     assert actions[1]["start"] is None
 
 
+def test_removed_deadline_does_not_return_from_original_quote():
+    quote = "Подготовить отчёт до 25.12.2026"
+    ref = {"text": quote, "start": 0, "source": "a", "origin": "protocol"}
+    doc = {"refs": {"Поручения": [ref]}}
+    old = quote
+    for new, deadline in [
+        ("Подготовить отчёт", None),
+        ("Проверить отчёт", None),
+        ("Проверить отчёт до 2026-12-28", "2026-12-28"),
+    ]:
+        ((_, edited),) = edited_action_refs(doc, old, new)
+        doc["refs"]["Поручения"] = [edited]
+        doc["fields"] = {"Поручения": new}
+        (item,) = protocol_action_rows(doc, [])
+        assert item["deadline"] == deadline
+        assert edited["quote"] == quote and item["start"] == 0
+        old = new
+
+
 def test_task_projection_is_used_by_csv():
     quote = "Подготовить отчёт. Исполнитель: Анна Иванова. Срок: 2026-12-10."
     roster = [{"id": "person-a", "first": "Анна", "last": "Иванова"}]
@@ -426,3 +445,9 @@ def test_task_projection_is_used_by_csv():
         "",
         task["deadline"],
     ]
+    old = protocol["fields"]["Поручения"]
+    new = "Подготовить итоговый отчёт"
+    ((_, edited),) = edited_action_refs(protocol, old, new)
+    protocol["refs"]["Поручения"] = [edited]
+    protocol["fields"]["Поручения"] = new
+    assert protocol_action_rows(protocol, roster)[0]["deadline"] == "2026-12-10"

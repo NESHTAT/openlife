@@ -1,3 +1,4 @@
+import csv
 import io
 import json
 import os
@@ -262,6 +263,33 @@ def test_meetings_lifecycle(monkeypatch, tmp_path):
     (edited,) = get()["protocol_actions"]
     assert edited["id"] == t["id"] and edited["deadline"] == "2026-12-25"
     assert edited["text"] == "отправить отчёт до 2026-12-25"
+    undated = quote.replace(" до 2026-12-10", "")
+    mutate("protocol", {"fields": {"Поручения": undated}})
+    cleared = get()
+    (item,) = cleared["protocol_actions"]
+    assert item["id"] == t["id"] and item["source"] == y
+    assert not item["deadline"] and not cleared["tasks"][0]["deadline"]
+    assert item["assignee"] == "Анна Иванова" and item["text"] == "отправить отчёт"
+    assert "2026-12-10" in cleared["rows"][1]["text"]
+    assert "срок: не указан" in export("md").decode()
+    _, row = csv.reader(io.StringIO(export("csv").decode("utf-8-sig")))
+    assert row[3] == "Не определён" and "tab=transcript" in row[-1]
+    with ZipFile(io.BytesIO(export("xlsx"))) as z:
+        _, sheet_row = ET.fromstring(z.read("xl/worksheets/sheet1.xml")).findall(".//{*}row")
+        assert [node.text or "" for node in sheet_row.findall(".//{*}t")] == row
+    for style in ("classic", "compact"):
+        with ZipFile(io.BytesIO(export("docx?style=" + style))) as z:
+            xml = ET.fromstring(z.read("word/document.xml"))
+            cells = ["".join(c.itertext()) for c in xml.findall(".//{*}tc")]
+            assert "Не указан" in cells and not any("2026-12-25" in cell for cell in cells)
+    mutate("protocol", {"fields": {"Поручения": quote}})
+    mutate("task", {"id": t["id"], "patch": {"deadline": "2026-12-23"}})
+    mutate("protocol", {"fields": {"Поручения": quote.replace("отправить", "передать")}})
+    assert get()["tasks"][0]["deadline"] == "2026-12-23"
+    mutate("protocol", {"fields": {"Поручения": quote}})
+    mutate("protocol", {"fields": {"Поручения": undated}})
+    assert get()["tasks"][0]["deadline"] == "2026-12-23"
+    mutate("protocol", {"fields": {"Поручения": quote.replace("2026-12-10", "2026-12-25")}})
     mutate("generate", {})
     original = get()["protocol"]["fields"]["Поручения"]
     revised = original.replace("2026-12-25", "2026-12-26")

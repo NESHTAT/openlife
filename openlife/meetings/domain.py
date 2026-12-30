@@ -247,6 +247,17 @@ DEADLINE = re.compile(
 )
 
 
+def explicit_deadline(text):
+    found = DEADLINE.findall(text)
+    if len(found) != 1:
+        return None
+    value = found[0]
+    try:
+        return date.fromisoformat("-".join(reversed(value.split("."))) if "." in value else value)
+    except ValueError:
+        return None
+
+
 def explicit_assignment(text, roster):
     """Suggest only unambiguous owners and explicit calendar dates in the quote."""
     matches = [
@@ -271,16 +282,8 @@ def explicit_assignment(text, roster):
                 re.I,
             )
         ]
-    found = DEADLINE.findall(text)
-    deadline = None
-    if len(found) == 1:
-        try:
-            value = found[0]
-            deadline = date.fromisoformat("-".join(reversed(value.split("."))) if "." in value else value)
-        except ValueError:
-            pass
     owner = person_name(matches[0]) if len(matches) == 1 else None
-    return owner, deadline
+    return owner, explicit_deadline(text)
 
 
 def action_description(ref):
@@ -377,6 +380,15 @@ def edited_action_refs(doc, displayed, value):
         if not text:
             raise ValueError
         edited = {**linked, "text": text, "origin": "edited", "quote": ref.get("quote", ref["text"])}
+        # A shortened display may already omit the date in the underlying quote.
+        if explicit_deadline(text):
+            edited.pop("deadline_removed", None)
+        elif (
+            explicit_deadline(old[index])
+            and not DEADLINE.search(line)
+            and without_date(old[index]) == without_date(line)
+        ):
+            edited["deadline_removed"] = True
         result.append((ref, edited))
     return result
 
@@ -414,7 +426,9 @@ def protocol_action_rows(protocol, roster):
         assignee, deadline = explicit_assignment(ref.get("text", line), roster)
         if ref.get("origin") == "edited":
             owner, due = explicit_assignment(ref["quote"], roster)
-            assignee, deadline = assignee or owner, deadline or due
+            assignee = assignee or owner
+            if not ref.get("deadline_removed"):
+                deadline = deadline or due
         tasks.append(
             {
                 "id": f"protocol-action-{i}",
