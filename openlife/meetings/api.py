@@ -33,6 +33,7 @@ from .domain import (
     default_workspace,
     edited_action_refs,
     explicit_assignment,
+    explicit_deadline,
     generate,
     groups,
     machine,
@@ -330,8 +331,10 @@ def update_protocol_tasks(session, m, doc, displayed, value):
             raise HTTPException(409, "task_changed")
         task.description = TaskUpdate(description=description).description
         owner, due = explicit_assignment(ref["text"], people(m))
-        if due:
+        if due and due != explicit_deadline(old["text"]):
             task.deadline = due
+        elif ref.get("deadline_removed") and task.deadline == explicit_deadline(old["text"]):
+            task.deadline = None
         if owner:
             task.assignee = owner
             task.meeting_assignee_id = participant_id(owner, people(m))
