@@ -62,7 +62,7 @@ UNCERTAIN = re.compile(
 )
 
 
-# A model may classify a standalone label from a split turn as a second action.
+# A standalone label is not a fact: it can leak into the summary as a project goal.
 # Match the entire citation so that "Исполнитель: Анна проверит договор" survives.
 ACTION_METADATA = re.compile(
     r"(?:(?i:исполнитель|ответственн(?:ый|ая)|assignee|owner)\s*[:—-]\s*"
@@ -146,7 +146,7 @@ def parse_facts(payload, rows):
             raise ValueError("invalid fact or citation")
         row = rows[index - 1]
         quote = quote.strip()
-        if kind in {"action", "commitment"} and ACTION_METADATA.fullmatch(quote):
+        if ACTION_METADATA.fullmatch(quote):
             continue
         if kind in {"decision", "action", "commitment"}:
             # A selected substring can omit a condition, cancellation or question mark.
