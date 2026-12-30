@@ -23,11 +23,11 @@ Run it on your computer without Docker or use a browser with your own server.
 
 **[No installation](https://openlife.neshtat.ru/#example)** — explore a sample meeting or open the [audio notebook](https://openlife.neshtat.ru/#notebook). Your file and notes stay in the browser.
 
-### What’s new in 0.14.2
+### What’s new in 0.14.3
 
-Remove just “due 2026-12-25” from an action item in the draft minutes and save. The matching deadline clears from the linked task and exports. A different deadline set on the task card stays in place. The original transcript is preserved.
+If GitHub temporarily limits update checks, OpenLife shows when you can try again in your local time. Select **Open on GitHub** to view the latest release immediately. Once the wait ends, **Check now** becomes available again without starting a download.
 
-Upgrading from 0.14.1? Under **Settings → Recordings and memory → OpenLife updates**, select **Check now** and **Download in browser**, or [choose an installer](https://openlife.neshtat.ru/#install). Verify SHA-256 and [save your profile for rollback](NATIVE.md#переход-с-0141-и-откат). Installation is manual.
+Upgrading from 0.14.2? Under **Settings → Recordings and memory → OpenLife updates**, select **Check now** and **Download in browser**, or [choose an installer](https://openlife.neshtat.ru/#install). Verify SHA-256 and [save your profile for rollback](NATIVE.md#переход-с-0142-и-откат). Installation is manual.
 
 ## What you can do
 
